@@ -2029,6 +2029,7 @@ void main() {
 
   /* ---------- Size ---------- */
 
+  let rebuildTimer = 0, sizeDirty = false;
   function resize(force) {
     if (!gl) return;
     const r = pond.getBoundingClientRect();
@@ -2048,8 +2049,15 @@ void main() {
       for (const T of turtles) { T.x *= sx; T.y *= sy; }
     }
     worldW = nw; worldH = nh;
-    if (worldChanged && force !== true) { makePlants(); makeMoss(); makeGarden(); makeLilies(); }
-    if (force === true || worldChanged || !sim) initSim();
+    /* Rebuilding the scenery and the water simulation is slow and resets ripples, so while the window is
+       being dragged it waits until the size settles; the canvas itself keeps up every frame. */
+    if (!sim || force === true) {
+      if (worldChanged && force !== true) { makePlants(); makeMoss(); makeGarden(); makeLilies(); }
+      initSim();
+    } else if (worldChanged) {
+      clearTimeout(rebuildTimer);
+      rebuildTimer = setTimeout(() => { if (!gl) return; makePlants(); makeMoss(); makeGarden(); makeLilies(); initSim(); }, 220);
+    }
     const lw = Math.max(8, Math.ceil((worldW + 2 * LIGHT_MARGIN) * scale * tier.light));
     if (!lightT || lightT.w !== lw) initLight();
   }
@@ -2163,6 +2171,7 @@ void main() {
     raf = requestAnimationFrame(frame);
     if (!gl || !water || !field || !lightT) return;
     if (lastNow && now - lastNow < 800 / Math.min(FPS_CAP, tier.fps)) return;   // skip frames on 120 Hz screens (and at 30 fps on the lowest tier)
+    if (sizeDirty) { sizeDirty = false; resize(); }                              // resizing clears the canvas; doing it here means it's redrawn before paint
     const dt = lastNow ? Math.min((now - lastNow) / 1000, 0.1) : SIM_STEP;
     lastNow = now;
     adapt(dt, now);
@@ -2617,31 +2626,82 @@ void main() {
       return out;
     }
 
+    /* A ring with a natural voice: a short noise burst struck into a resonant filter, so every
+       drop's tone has its own grain instead of the clean sine of an oscillator. */
+    function ring(out, fs, at, f0, tau, amp, rise, wrap) {
+      const n = Math.ceil(tau * 6 * fs), len = out.length, r = Math.exp(-1 / (tau * fs)), ex = Math.max(8, Math.round(fs * 0.0015));
+      const tmp = new Float32Array(n);
+      let y1 = 0, y2 = 0, p = 1e-9;
+      for (let i = 0; i < n; i++) {
+        const w = TAU * f0 * (1 + rise * Math.min(1, i / (tau * 3 * fs))) / fs;
+        const x = i < ex ? (rnd() * 2 - 1) * (1 - i / ex) : 0;
+        const y = 2 * r * Math.cos(w) * y1 - r * r * y2 + x;
+        y2 = y1; y1 = y; tmp[i] = y; p = Math.max(p, Math.abs(y));
+      }
+      for (let i = 0; i < n; i++) { let j = at + i; if (j >= len) { if (!wrap) break; j %= len; } out[j] += tmp[i] / p * amp; }
+    }
+    /* One raindrop hitting the surface: a tiny burst of filtered noise. Most of rain on water is these. */
+    function patter(out, fs, at, fc, dur, amp, wrap) {
+      const f = new SVF(), n = Math.max(6, Math.ceil(dur * fs)), len = out.length, c = coef(fc, fs), q = 0.9 + 0.8 * rnd();
+      for (let i = 0; i < n * 3; i++) {
+        f.run(i < n ? rnd() * 2 - 1 : 0, c, q);
+        let j = at + i; if (j >= len) { if (!wrap) break; j %= len; }
+        out[j] += f.band * (i < n ? Math.exp(-i / (n * 0.35)) : Math.exp(-i / (n * 0.35))) * amp;
+      }
+    }
+
     /* A seamless stereo loop of rain on water. rate: drops per second. */
-    function rain(fs, secs, rate, big, hiss) {
-      const n = Math.floor(fs * secs), m = Math.floor(fs * 0.08), L = new Float32Array(n), R = new Float32Array(n);
-      const tl = new Float32Array(m), tr = new Float32Array(m), fl = new SVF(), fr = new SVF(), c = coef(2600, fs);
+    function rain(fs, secs, rate, hiss) {
+      const n = Math.floor(fs * secs), m = Math.floor(fs * 0.1), L = new Float32Array(n), R = new Float32Array(n);
+      /* the wash: broad noise, softly gusting, darker as it goes up */
+      const tl = new Float32Array(m), tr = new Float32Array(m), fl = new SVF(), fr = new SVF();
+      let lpl = 0, lpr = 0, gust = 1, gustT = 1, gustAt = 0;
+      const c = coef(2200, fs), kl = 1 - Math.exp(-TAU * 5500 / fs), kg = 1 - Math.exp(-1 / (0.8 * fs));
       for (let i = 0; i < n + m; i++) {
-        fl.run(rnd() * 2 - 1, c, 1.6); fr.run(rnd() * 2 - 1, c, 1.6);
-        if (i < n) { L[i] += fl.band * hiss; R[i] += fr.band * hiss; } else { tl[i - n] = fl.band * hiss; tr[i - n] = fr.band * hiss; }
+        if (i >= gustAt) { gustT = 0.8 + 0.4 * rnd(); gustAt = i + Math.floor(fs * (0.6 + 1.4 * rnd())); }
+        gust += (gustT - gust) * kg;
+        fl.run(rnd() * 2 - 1, c, 1.7); fr.run(rnd() * 2 - 1, c, 1.7);
+        lpl += (fl.band - lpl) * kl; lpr += (fr.band - lpr) * kl;
+        const vl = lpl * hiss * gust, vr = lpr * hiss * gust;
+        if (i < n) { L[i] += vl; R[i] += vr; } else { tl[i - n] = vl; tr[i - n] = vr; }
       }
       seam(L, tl); seam(R, tr);
+      /* the drops */
       const count = Math.round(rate * secs);
       for (let k = 0; k < count; k++) {
         const at = Math.floor(rnd() * n), p = rnd(), gl = Math.cos(p * Math.PI / 2), gr = Math.sin(p * Math.PI / 2);
-        const r = rnd(), a = 0.03 + 0.6 * Math.pow(rnd(), 5);                       // mostly faint, the odd loud one
-        if (r < big) {                                                              // a fat drop: lower ring and a splat
-          const f = 900 + 1600 * rnd(), d = 0.015 + 0.03 * rnd(), ri = 0.1 + 0.35 * rnd(), A = a * 1.6;
-          bubble(L, fs, at, f, d, A * gl, ri, true); bubble(R, fs, at, f, d, A * gr, ri, true);
-          tick(L, fs, at, 0.003, A * gl, true); tick(R, fs, at, 0.003, A * gr, true);
-        } else if (r < 0.78) {                                                      // the usual tiny ping
-          const f = 2300 + 4200 * rnd(), d = 0.003 + 0.007 * rnd(), ri = 0.05 + 0.2 * rnd();
-          bubble(L, fs, at, f, d, a * gl, ri, true); bubble(R, fs, at, f, d, a * gr, ri, true);
-        } else {                                                                    // a drop that only ticks
-          tick(L, fs, at, 0.001 + 0.002 * rnd(), a * 1.2 * gl, true); tick(R, fs, at, 0.001 + 0.002 * rnd(), a * 1.2 * gr, true);
+        const a = 0.02 + 0.7 * Math.pow(rnd(), 4.5), r = rnd();
+        if (r < 0.86) {                                                            // patter: the bulk of it
+          const fc = 900 + 6000 * Math.pow(rnd(), 1.4), d = 0.0006 + 0.0025 * rnd();
+          patter(L, fs, at, fc, d, a * gl, true); patter(R, fs, at + Math.round(fs * 0.0004 * rnd()), fc, d, a * gr, true);
+        } else if (r < 0.95) {                                                     // a fatter splat, lower and duller
+          const fc = 350 + 700 * rnd(), d = 0.004 + 0.006 * rnd();
+          patter(L, fs, at, fc, d, a * 1.3 * gl, true); patter(R, fs, at, fc, d, a * 1.3 * gr, true);
+        } else {                                                                   // the odd drop that rings
+          const f = 1100 + 2400 * rnd(), tau = 0.005 + 0.008 * rnd(), ri = 0.1 + 0.25 * rnd();
+          ring(L, fs, at, f, tau, a * 0.5 * gl, ri, true); ring(R, fs, at, f, tau, a * 0.5 * gr, ri, true);
         }
       }
-      scale([L, R], 0.14);
+      scale([L, R], 0.13);
+      return [L, R];
+    }
+
+    /* A small outdoor space: a few early reflections off nearby surfaces, then a short, dull tail. */
+    function room(fs) {
+      const n = Math.floor(fs * 0.55), L = new Float32Array(n), R = new Float32Array(n);
+      for (let k = 0; k < 7; k++) {
+        const at = Math.floor(fs * (0.006 + 0.04 * rnd())), a = (0.5 - k * 0.05) * (0.6 + 0.4 * rnd());
+        (k % 2 ? L : R)[at] += a; (k % 2 ? R : L)[at + Math.floor(fs * 0.0013 * rnd())] += a * 0.6;
+      }
+      let ll = 0, lr = 0;
+      for (let i = 0; i < n; i++) {
+        const t = i / fs, k = 1 - Math.exp(-TAU * (1400 + 5000 * Math.exp(-t / 0.05)) / fs), e = Math.exp(-t / 0.11) * (t < 0.012 ? t / 0.012 : 1) * 0.35;
+        ll += ((rnd() * 2 - 1) - ll) * k; lr += ((rnd() * 2 - 1) - lr) * k;
+        L[i] += ll * e; R[i] += lr * e;
+      }
+      let en = 0; for (let i = 0; i < n; i++) en += L[i] * L[i] + R[i] * R[i];
+      const g = 1 / Math.sqrt(en / 2);
+      for (let i = 0; i < n; i++) { L[i] *= g; R[i] *= g; }
       return [L, R];
     }
 
@@ -2693,9 +2753,8 @@ void main() {
     }
     function norm(out) { const p = peak(out); for (let i = 0; i < out.length; i++) out[i] /= p; return out; }
 
-    /* Four takes on a tap, to choose between by ear (?tap=1..4, or keys 1-4 on that page). */
+    /* A tap: something small going in. Low body, a soft rounded bubble, almost no spray. */
     const taps = {
-      /* 1 plop: something small going in. Low body, a soft rounded bubble, almost no spray. */
       1(fs, s) {
         const out = new Float32Array(Math.ceil(fs * 0.4));
         thump(out, fs, 0, 95 + 40 * rnd(), 0.012, 0.5 * s);
@@ -2706,29 +2765,8 @@ void main() {
         lowpass(out, fs, 3500);
         return norm(out);
       },
-      /* 2 plink: a single drop falling in. Brighter ring, a few droplets after. */
-      2(fs, s) {
-        const out = new Float32Array(Math.ceil(fs * 0.4));
-        noiseHit(out, fs, 0, 1800, 0.8, 0.003, 0.35 * s);
-        bubble(out, fs, Math.round(fs * 0.003), 700 + 700 * rnd(), 0.045 + 0.02 * rnd(), 0.7 * s, 0.5 + 0.3 * rnd());
-        for (let k = 0, nd = 2 + Math.floor(rnd() * 3); k < nd; k++)
-          bubble(out, fs, Math.round(fs * (0.06 + 0.2 * rnd())), 1500 + 1500 * rnd(), 0.008 + 0.008 * rnd(), (0.04 + 0.06 * rnd()) * s, 0.2);
-        lowpass(out, fs, 6000);
-        return norm(out);
-      },
-      /* 3 soft splash: the last version, darker and with the plunk forward. */
-      3(fs, s) { const out = splash(fs, s); lowpass(out, fs, 3200); return norm(out); },
-      /* 4 tup: a fingertip touching the surface. Very short and muffled. */
-      4(fs, s) {
-        const out = new Float32Array(Math.ceil(fs * 0.25));
-        noiseHit(out, fs, 0, 380 + 200 * rnd(), 0.5, 0.006, 0.7 * s);
-        thump(out, fs, 0, 140 + 40 * rnd(), 0.008, 0.3 * s);
-        bubble(out, fs, Math.round(fs * 0.005), 480 + 320 * rnd(), 0.035, 0.32 * s, 0.2);
-        lowpass(out, fs, 2400);
-        return norm(out);
-      }
     };
-    return { splash, rain, slosh, taps };
+    return { splash, rain, slosh, room, tap: taps[1] };
   })();
 
 
@@ -2744,15 +2782,7 @@ void main() {
     let pref = 'on';
     try { if (localStorage.getItem(KEY) === 'off') pref = 'off'; } catch (_) { /* storage can be blocked */ }
     let ctx = null, master = null, noise = null, nodes = null;
-    let enabled = false, onChange = null, voices = 0, lapAt = 0, stirE = 0, rainBuilt = false;
-    const tapPick = /[?&]tap=([1-4])/.exec(location.search);
-    let tapVariant = tapPick ? Number(tapPick[1]) : 1;
-    if (tapPick) {                                                       // comparing taps: 1-4 switch, a badge shows which
-      const badge = Object.assign(document.createElement('div'), { id: 'tapBadge', textContent: 'tap ' + tapVariant + ' · keys 1–4' });
-      badge.style.cssText = 'position:fixed;left:12px;top:12px;z-index:9;font:11px/1 ui-monospace,monospace;color:#fff;background:rgba(0,0,0,.45);padding:6px 9px;border-radius:999px;pointer-events:none';
-      document.body.appendChild(badge);
-      document.addEventListener('keydown', e => { if (/^[1-4]$/.test(e.key)) { tapVariant = Number(e.key); badge.textContent = 'tap ' + tapVariant + ' · keys 1–4'; } });
-    }
+    let enabled = false, onChange = null, voices = 0, lapAt = 0, stirE = 0;
     const AC = window.AudioContext || window.webkitAudioContext;
 
     function makeNoise(c) {
@@ -2810,12 +2840,23 @@ void main() {
       return s;
     }
     /* Rain loops are made the first time rain is turned on, not at load. */
-    function buildRain() {
-      if (rainBuilt || !ctx) return;
-      rainBuilt = true;
-      const fs = ctx.sampleRate;
-      nodes.rainL = chain(player(loopOf(Synth.rain(fs, 6, 70, 0.08, 0.05)), 1, 0), 'lowpass', 9000, 0.7, 0);
-      nodes.rainH = chain(player(loopOf(Synth.rain(fs, 6, 450, 0.04, 0.12)), 1, 1.3), 'lowpass', 9000, 0.7, 0);
+    /* Each rain loop is made the first time its level is picked, a moment after the click so the menu responds first. */
+    let verb = null, rainPending = 0;
+    function buildRain(level) {
+      if (!ctx || rainPending & (1 << level)) return;
+      rainPending |= 1 << level;
+      setTimeout(() => {
+        const fs = ctx.sampleRate;
+        if (!verb) {
+          verb = ctx.createConvolver(); const wet = ctx.createGain();
+          verb.normalize = false; verb.buffer = loopOf(Synth.room(fs)); wet.gain.value = 0.32;
+          verb.connect(wet); wet.connect(master);
+        }
+        const key = level === 1 ? 'rainL' : 'rainH';
+        nodes[key] = level === 1 ? chain(player(loopOf(Synth.rain(fs, 8, 230, 0.05)), 1, 0), 'lowpass', 8000, 0.7, 0)
+                                 : chain(player(loopOf(Synth.rain(fs, 8, 1500, 0.14)), 1, 2.1), 'lowpass', 8000, 0.7, 0);
+        nodes[key].g.connect(verb);
+      }, 30);
     }
     function setEnabled(on) {
       enabled = on;
@@ -2847,7 +2888,7 @@ void main() {
     /* A tap: a splash rendered on the spot, panned to where it landed. */
     function tap(x, strength) {
       if (!enabled || !ctx || ctx.state !== 'running' || voices > 6) return;
-      const data = Synth.taps[tapVariant](ctx.sampleRate, Math.min(1, strength) * (0.85 + 0.15 * Math.random()));
+      const data = Synth.tap(ctx.sampleRate, Math.min(1, strength) * (0.85 + 0.15 * Math.random()));
       const b = ctx.createBuffer(1, data.length, ctx.sampleRate);
       b.getChannelData(0).set(data);
       const src = ctx.createBufferSource(), g = ctx.createGain(), out = pan(x);
@@ -2870,11 +2911,9 @@ void main() {
       nodes.whirl.g.gain.setTargetAtTime(0.65 * vortexS, t, 0.25);
       nodes.whirl.f.frequency.setTargetAtTime(260 + 900 * vortexS, t, 0.2);
       nodes.whirl.src.playbackRate.setTargetAtTime(0.5 + 0.3 * vortexS, t, 0.3);
-      if (rainLevel) buildRain();
-      if (nodes.rainL) {
-        nodes.rainL.g.gain.setTargetAtTime(rainLevel === 1 ? 0.55 : rainLevel === 2 ? 0.18 : 0, t, 1.2);
-        nodes.rainH.g.gain.setTargetAtTime(rainLevel === 2 ? 0.7 : 0, t, 1.2);
-      }
+      if (rainLevel) buildRain(rainLevel);
+      if (nodes.rainL) nodes.rainL.g.gain.setTargetAtTime(rainLevel === 1 ? 0.85 : 0, t, 1.2);
+      if (nodes.rainH) nodes.rainH.g.gain.setTargetAtTime(rainLevel === 2 ? 0.75 : 0, t, 1.2);
       nodes.bed.g.gain.setTargetAtTime(0.11 * (1 - 0.25 * night), t, 1.5);
       if (t > lapAt) {                                                   // a small wave laps somewhere
         const peak = (0.018 + Math.random() * 0.03) * (1 - 0.4 * night);
@@ -2992,7 +3031,7 @@ void main() {
   canvas.addEventListener('webglcontextrestored', () => { if (init() && onScreen) start(); });
 
   if (init()) {
-    new ResizeObserver(() => resize()).observe(pond);
+    new ResizeObserver(() => { sizeDirty = true; if (!running) resize(); }).observe(pond);
     /* Stop drawing when the pond is scrolled out of view or the tab is hidden. */
     if ('IntersectionObserver' in window) {
       new IntersectionObserver(entries => {
