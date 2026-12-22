@@ -98,12 +98,16 @@
    *   taps: shadow softness passes   cell: water simulation cell size   grass: grass layers   fps: frame cap
    */
   const TIERS = [
-    { name: 'high',   pixels: 1.6e6, dpr: 1.5,  light: 0.5,  taps: 4, cell: 4, grass: 2, fps: 60 },
-    { name: 'mid',    pixels: 1.1e6, dpr: 1.25, light: 0.4,  taps: 2, cell: 5, grass: 2, fps: 60 },
+    { name: 'high',   pixels: 3.2e6, dpr: 2,    light: 0.5,  taps: 4, cell: 4, grass: 2, fps: 60 },
+    { name: 'mid',    pixels: 1.8e6, dpr: 1.5,  light: 0.4,  taps: 2, cell: 5, grass: 2, fps: 60 },
     { name: 'low',    pixels: 0.7e6, dpr: 1,    light: 0.33, taps: 1, cell: 6, grass: 1, fps: 60 },
     { name: 'lowest', pixels: 0.45e6, dpr: 1,   light: 0.3,  taps: 1, cell: 7, grass: 1, fps: 30 }
   ];
   let tierIdx = 0, tierStart = 0, tier = TIERS[0];
+  const debugEl = /[?&]debug\b/.test(location.search) ? Object.assign(document.createElement('div'), { id: 'pondDebug',
+    style: 'position:fixed;left:12px;bottom:12px;z-index:9;font:11px/1.4 ui-monospace,monospace;color:#fff;background:rgba(0,0,0,.45);padding:4px 8px;border-radius:6px;pointer-events:none'
+  }) : null;
+  if (debugEl) document.body.appendChild(debugEl);
   const QUALITY_MIN = 0.5;             // adaptive resolution never drops below half
 
   /* Water surface simulation: a height grid stepped at a fixed 60 steps per second. */
@@ -2016,7 +2020,7 @@ void main() {
     const budget = Math.sqrt(tier.pixels / (r.width * r.height));
     dpr = Math.max(0.5, Math.min(window.devicePixelRatio || 1, tier.dpr, budget) * quality);
     const w = Math.round(r.width * dpr), h = Math.round(r.height * dpr);
-    if (canvas.width !== w || canvas.height !== h || !field) { canvas.width = w; canvas.height = h; initField(); }
+    if (canvas.width !== w || canvas.height !== h || !field) { canvas.width = w; canvas.height = h; initField(); adaptGrace(); }
     const unit = clamp(Math.sqrt(r.width * r.height) / WORLD_REF, UNIT_MIN, UNIT_MAX);
     scale = unit * dpr;
     unitPx = unit;
@@ -2105,29 +2109,44 @@ void main() {
 
   /* ---------- Frame ---------- */
 
-  /* Adaptive resolution: if frames run slow for a second, render smaller; if fast, creep back up. */
-  let frameAvg = 16, adaptAt = 0;
-  let slowFor = 0, fastFor = 0;
+  /* Adaptive resolution. Frames are timed between draws, so on a 60 Hz screen a healthy pond reads
+     ~16.7 ms no matter how much headroom the GPU has. Slow = dropping frames; holding the rate for a
+     while = room to step back up. A step up that causes slowness doubles the wait before the next try. */
+  const ADAPT_GRACE_MS = 2500;
+  let frameAvg = 0, adaptAt = 0, graceUntil = 0;
+  let slowFor = 0, steadyFor = 0, climbWait = 4, lastClimbAt = -1e9;
+  function adaptGrace() {
+    graceUntil = performance.now() + ADAPT_GRACE_MS;
+    frameAvg = 0; slowFor = 0; steadyFor = 0;
+  }
   function adapt(dt, now) {
-    frameAvg += (dt * 1000 - frameAvg) * 0.1;
+    if (now < graceUntil) return;
+    const ms = Math.min(dt * 1000, 50);                       // one long hitch shouldn't swamp the average
+    frameAvg = frameAvg ? frameAvg + (ms - frameAvg) * 0.1 : ms;
     if (now < adaptAt) return;
     adaptAt = now + 1000;
-    const budget = 1000 / tier.fps;
-    const slow = frameAvg > budget * 1.35, fast = frameAvg < budget * 0.8;
+    const target = 1000 / Math.min(FPS_CAP, tier.fps);
+    const slow = frameAvg > target * 1.3;
+    const steady = frameAvg < target * 1.1;
     slowFor = slow ? slowFor + 1 : 0;
-    fastFor = fast ? fastFor + 1 : 0;
-    /* First trade resolution, then, if it's still slow for 2 s at the lowest resolution, drop a tier. */
-    if (slow && quality > QUALITY_MIN) { quality = Math.max(QUALITY_MIN, quality * 0.85); resize(); }
-    else if (slowFor >= 2 && tierIdx < TIERS.length - 1) { quality = 1; slowFor = 0; setTier(tierIdx + 1); }
-    else if (fast && quality < 1) { quality = Math.min(1, quality * 1.1); resize(); }
-    else if (fastFor >= 8 && tierIdx > tierStart) { fastFor = 0; setTier(tierIdx - 1); }
+    steadyFor = steady ? steadyFor + 1 : 0;
+    if (slow) {
+      if (now - lastClimbAt < 5000) climbWait = Math.min(climbWait * 2, 64);
+      if (quality > QUALITY_MIN) { quality = Math.max(QUALITY_MIN, quality * 0.85); resize(); }
+      else if (slowFor >= 2 && tierIdx < TIERS.length - 1) { quality = 1; setTier(tierIdx + 1); }
+    } else if (steadyFor >= climbWait) {
+      steadyFor = 0;
+      if (quality < 1) { quality = Math.min(1, quality * 1.12); lastClimbAt = now; resize(); }
+      else if (tierIdx > tierStart) { lastClimbAt = now; setTier(tierIdx - 1); }
+    }
+    if (debugEl) debugEl.textContent = tier.name + '  ' + canvas.width + '×' + canvas.height + '  ×' + dpr.toFixed(2) + '  ' + (frameAvg ? (1000 / frameAvg).toFixed(0) : '…') + ' fps';
   }
 
   function frame(now) {
     if (!running) return;
     raf = requestAnimationFrame(frame);
     if (!gl || !water || !field || !lightT) return;
-    if (lastNow && now - lastNow < 1000 / Math.min(FPS_CAP, tier.fps) - 2) return;   // skip frames on 120 Hz screens (and at 30 fps on the lowest tier)
+    if (lastNow && now - lastNow < 800 / Math.min(FPS_CAP, tier.fps)) return;   // skip frames on 120 Hz screens (and at 30 fps on the lowest tier)
     const dt = lastNow ? Math.min((now - lastNow) / 1000, 0.1) : SIM_STEP;
     lastNow = now;
     adapt(dt, now);
@@ -2295,7 +2314,7 @@ void main() {
 
   function start() {
     if (running || !gl) return;
-    running = true; lastNow = 0;
+    running = true; lastNow = 0; adaptGrace();
     raf = requestAnimationFrame(frame);
   }
   function stop() { running = false; cancelAnimationFrame(raf); }
