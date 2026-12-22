@@ -21,10 +21,21 @@
   .pond.no-gl canvas { display: none; }
 
   /* Light and weather menu: a thin outlined pill, top right. */
-  .sky { position: absolute; top: 16px; right: 16px; z-index: 2; display: flex; flex-direction: column; align-items: flex-end; gap: 8px;
+  .sky { position: absolute; top: 16px; right: 16px; z-index: 2; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; pointer-events: none;
          font: 400 11px/1 'DM Mono', ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: 0.04em; color: #fff; }
   .sky-pill, .sky-panel { border: 1px solid rgba(255, 255, 255, 0.72); background: rgba(10, 34, 40, 0.18);
          -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); text-shadow: 0 1px 2px rgba(0, 20, 26, 0.35); }
+  .sky-bar { display: flex; align-items: center; gap: 8px; }
+  .sky-pill, .sky-sound { pointer-events: auto; }
+  .sky-sound { width: 32px; height: 32px; padding: 0; border-radius: 50%; display: inline-grid; place-items: center; color: inherit; cursor: pointer;
+         border: 1px solid rgba(255, 255, 255, 0.72); background: rgba(10, 34, 40, 0.18); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
+         transition: border-color 0.2s, background 0.2s; }
+  .sky-sound:hover { border-color: #fff; background: rgba(10, 34, 40, 0.26); }
+  .sky-sound svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; filter: drop-shadow(0 1px 1px rgba(0, 20, 26, 0.35)); }
+  .sky-sound .on { display: none; }
+  .sky-sound[aria-pressed="true"] .on { display: inline; }
+  .sky-sound[aria-pressed="true"] .off { display: none; }
+  .sky-sound:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
   .sky-pill { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 14px; border-radius: 999px;
          color: inherit; font: inherit; letter-spacing: inherit; cursor: pointer; transition: border-color 0.2s, background 0.2s; }
   .sky-pill:hover { border-color: #fff; background: rgba(10, 34, 40, 0.26); }
@@ -50,9 +61,14 @@
 <section class="hero">
 <div class="pond" id="pond"><canvas id="water" aria-label="Koi pond"></canvas>
   <div class="sky" id="sky">
-    <button class="sky-pill" id="skyPill" type="button" aria-expanded="false" aria-controls="skyPanel">
-      <span class="sky-dot" aria-hidden="true"></span><span id="skyLabel">Now</span><span class="sky-chev" aria-hidden="true"></span>
-    </button>
+    <div class="sky-bar">
+      <button class="sky-sound" id="skySound" type="button" aria-pressed="false" aria-label="Sound">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 6h2.2L8 3.2v9.6L4.7 10H2.5z"/><path class="on" d="M10.4 5.6a3.4 3.4 0 0 1 0 4.8M12.2 3.9a5.8 5.8 0 0 1 0 8.2"/><path class="off" d="M10.5 6l3.5 4M14 6l-3.5 4"/></svg>
+      </button>
+      <button class="sky-pill" id="skyPill" type="button" aria-expanded="false" aria-controls="skyPanel">
+        <span class="sky-dot" aria-hidden="true"></span><span id="skyLabel">Now</span><span class="sky-chev" aria-hidden="true"></span>
+      </button>
+    </div>
     <div class="sky-panel" id="skyPanel" role="group" aria-label="Light and weather">
       <div class="sky-row" role="group" aria-label="Time of day">
         <span class="sky-k" aria-hidden="true">Time</span>
@@ -2314,10 +2330,10 @@ void main() {
 
   function start() {
     if (running || !gl) return;
-    running = true; lastNow = 0; adaptGrace();
+    running = true; lastNow = 0; adaptGrace(); sound.resume();
     raf = requestAnimationFrame(frame);
   }
-  function stop() { running = false; cancelAnimationFrame(raf); }
+  function stop() { running = false; cancelAnimationFrame(raf); sound.suspend(); }
 
   /* ---------- Whirlpool ---------- */
 
@@ -2470,6 +2486,7 @@ void main() {
     const dx = (0.5 - sky.now.sunPos[0]) * worldW, dy = (0.5 - sky.now.sunPos[1]) * worldH, dl = Math.hypot(dx, dy) || 1;
     SUN_DIR[0] = dx / dl; SUN_DIR[1] = dy / dl;
     rainDrops(dt);
+    sound.step(dt, vortex.s, sky.rain, clamp(sky.now.moon || 0, 0, 1));
   }
 
   /* Raindrops: small dents straight into the water. Not "disturbances", so the fish don't panic. */
@@ -2485,6 +2502,7 @@ void main() {
       const heavy = sky.rain === 2;
       drops.push(x + SIM_MARGIN, y + SIM_MARGIN, r * (0.8 + Math.random() * 0.5), -((heavy ? 0.2 : 0.15) + Math.random() * (heavy ? 0.22 : 0.12)));
       if (Math.random() < 0.08) kickMoss(x, y, 0.06);
+      if (Math.random() < (heavy ? 0.25 : 0.5)) sound.rainDrop(x / worldW, heavy);
     }
   }
 
@@ -2531,7 +2549,164 @@ void main() {
   /* ---------- Touch ---------- */
 
   /* One tap = one ripple. Each new tap adds its own; they overlap naturally. */
+  /* ---------- Sound ---------- */
+
+  /*
+   * Everything is synthesized: one looping noise buffer feeds a quiet water bed, a lapping layer,
+   * a drag swish, the whirlpool's swirl and the rain hiss, each through its own filter. Drops are
+   * tiny rising sine chirps (the ring of a small air bubble) with a soft click on top.
+   * Browsers only allow sound after a click or tap, so it starts with the first tap on the water,
+   * unless the visitor has switched it off in the menu (remembered in this browser).
+   */
+  const sound = (() => {
+    const KEY = 'pond-sound';
+    let pref = 'on';
+    try { if (localStorage.getItem(KEY) === 'off') pref = 'off'; } catch (_) { /* storage can be blocked */ }
+    let ctx = null, master = null, noise = null, nodes = null;
+    let enabled = false, onChange = null, voices = 0, lastRainPlip = 0, lapAt = 0, stirE = 0;
+    const AC = window.AudioContext || window.webkitAudioContext;
+
+    function makeNoise(c) {
+      const len = Math.floor(c.sampleRate * 6), buf = c.createBuffer(2, len, c.sampleRate);
+      for (let ch = 0; ch < 2; ch++) {
+        const d = buf.getChannelData(ch);
+        let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;   // pink noise (Kellet's filter)
+        for (let i = 0; i < len; i++) {
+          const w = Math.random() * 2 - 1;
+          b0 = 0.99886 * b0 + w * 0.0555179; b1 = 0.99332 * b1 + w * 0.0750759; b2 = 0.969 * b2 + w * 0.153852;
+          b3 = 0.8665 * b3 + w * 0.3104856; b4 = 0.55 * b4 + w * 0.5329522; b5 = -0.7616 * b5 - w * 0.016898;
+          d[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + w * 0.5362) * 0.11; b6 = w * 0.115926;
+        }
+      }
+      return buf;
+    }
+    function chain(src, type, freq, q, gain) {
+      const f = ctx.createBiquadFilter(); f.type = type; f.frequency.value = freq; f.Q.value = q;
+      const g = ctx.createGain(); g.gain.value = gain;
+      src.connect(f); f.connect(g); g.connect(master);
+      return { f, g };
+    }
+    function build() {
+      if (ctx || !AC) return !!ctx;
+      try { ctx = new AC(); } catch (_) { ctx = null; return false; }
+      const comp = ctx.createDynamicsCompressor();
+      comp.threshold.value = -16; comp.ratio.value = 3; comp.attack.value = 0.01; comp.release.value = 0.25;
+      master = ctx.createGain(); master.gain.value = 0;
+      master.connect(comp); comp.connect(ctx.destination);
+      noise = makeNoise(ctx);
+      const src = ctx.createBufferSource(); src.buffer = noise; src.loop = true; src.start();
+      const src2 = ctx.createBufferSource(); src2.buffer = noise; src2.loop = true; src2.start(0, 2.7);
+      nodes = {
+        bed:   chain(src, 'lowpass', 420, 0.5, 0.11),
+        lap:   chain(src2, 'bandpass', 1100, 1.1, 0.004),
+        stir:  chain(src2, 'bandpass', 800, 0.9, 0),
+        whirl: chain(src, 'lowpass', 200, 5, 0),
+        rain:  chain(src2, 'highpass', 1700, 0.6, 0)
+      };
+      const lfo = ctx.createOscillator(), lfoG = ctx.createGain();
+      lfo.frequency.value = 0.06; lfoG.gain.value = 140;                 // the bed slowly breathes
+      lfo.connect(lfoG); lfoG.connect(nodes.bed.f.frequency); lfo.start();
+      const shelf = ctx.createBiquadFilter(); shelf.type = 'lowpass'; shelf.frequency.value = 7500;
+      nodes.rain.g.disconnect(); nodes.rain.g.connect(shelf); shelf.connect(master);
+      return true;
+    }
+    function setEnabled(on) {
+      enabled = on;
+      if (onChange) onChange(on);
+      if (!ctx) return;
+      const t = ctx.currentTime;
+      master.gain.cancelScheduledValues(t);
+      master.gain.setValueAtTime(master.gain.value, t);
+      master.gain.setTargetAtTime(on ? 1 : 0, t, on ? 0.45 : 0.08);
+      if (on && ctx.state !== 'running') ctx.resume().catch(() => {});
+      if (!on) setTimeout(() => { if (!enabled && ctx.state === 'running') ctx.suspend().catch(() => {}); }, 500);   // silent = no audio work
+    }
+    /* Called from a tap on the water: the browser lets audio start inside this gesture. */
+    function unlock() {
+      if (pref === 'off' || enabled) { if (enabled && ctx && ctx.state !== 'running') ctx.resume().catch(() => {}); return; }
+      if (!build()) return;
+      setEnabled(true);
+    }
+    function setPref(p) {
+      pref = p;
+      try { localStorage.setItem(KEY, p); } catch (_) { /* fine, just not remembered */ }
+      if (p === 'on') { if (build()) setEnabled(true); } else setEnabled(false);
+    }
+    function pan(x) {
+      if (!ctx.createStereoPanner) return master;
+      const p = ctx.createStereoPanner(); p.pan.value = Math.max(-0.8, Math.min(0.8, x * 1.6 - 0.8)); p.connect(master);
+      return p;
+    }
+    /* One drop: amp 0..1, pitch base in Hz, x across the pond 0..1 */
+    function drop(x, amp, f0, len) {
+      if (!enabled || !ctx || ctx.state !== 'running' || voices > 14) return;
+      const t = ctx.currentTime + 0.005, out = pan(x);
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.type = 'sine';
+      o.frequency.setValueAtTime(f0, t);
+      o.frequency.exponentialRampToValueAtTime(f0 * (1.9 + Math.random() * 0.8), t + len * 0.45);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(amp, t + 0.004);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + len);
+      o.connect(g); g.connect(out);
+      const n = ctx.createBufferSource(), nf = ctx.createBiquadFilter(), ng = ctx.createGain();
+      n.buffer = noise; nf.type = 'bandpass'; nf.frequency.value = 2600 + Math.random() * 1800; nf.Q.value = 0.8;
+      ng.gain.setValueAtTime(amp * 0.5, t); ng.gain.exponentialRampToValueAtTime(0.0001, t + 0.03);
+      n.connect(nf); nf.connect(ng); ng.connect(out);
+      voices++;
+      o.start(t); o.stop(t + len + 0.02);
+      n.start(t, Math.random() * 5, 0.05);
+      o.onended = () => { voices--; try { out !== master && out.disconnect(); } catch (_) {} };
+    }
+    function tap(x, strength) {
+      const a = 0.16 + 0.12 * Math.min(1, strength);
+      drop(x, a, 420 + Math.random() * 300, 0.13 + Math.random() * 0.05);
+      if (Math.random() < 0.4) setTimeout(() => drop(x + (Math.random() - 0.5) * 0.04, a * 0.4, 800 + Math.random() * 500, 0.08), 40 + Math.random() * 70);
+    }
+    function rainDrop(x, heavy) {
+      if (!ctx || performance.now() - lastRainPlip < (heavy ? 30 : 70)) return;
+      lastRainPlip = performance.now();
+      drop(x, (heavy ? 0.035 : 0.05) * (0.5 + Math.random()), 900 + Math.random() * 1300, 0.05 + Math.random() * 0.04);
+    }
+    function stir(amount) { stirE = Math.min(1.5, stirE + amount); }
+    function step(dt, vortexS, rainLevel, night) {
+      if (!ctx || !enabled || ctx.state !== 'running') { stirE = 0; return; }
+      const t = ctx.currentTime;
+      stirE *= Math.exp(-dt * 5);
+      nodes.stir.g.gain.setTargetAtTime(Math.min(0.16, stirE * 0.16), t, 0.06);
+      nodes.stir.f.frequency.setTargetAtTime(600 + 900 * Math.min(1, stirE), t, 0.1);
+      nodes.whirl.g.gain.setTargetAtTime(0.2 * vortexS, t, 0.2);
+      nodes.whirl.f.frequency.setTargetAtTime(160 + 520 * vortexS + 60 * Math.sin(t * 5.5), t, 0.05);
+      nodes.rain.g.gain.setTargetAtTime([0, 0.05, 0.13][rainLevel] || 0, t, 1.2);
+      nodes.bed.g.gain.setTargetAtTime(0.11 * (1 - 0.25 * night), t, 1.5);
+      if (t > lapAt) {                                                   // a small wave laps somewhere
+        const peak = (0.018 + Math.random() * 0.03) * (1 - 0.4 * night);
+        nodes.lap.g.gain.setTargetAtTime(peak, t, 0.22);
+        nodes.lap.g.gain.setTargetAtTime(0.004, t + 0.35 + Math.random() * 0.3, 0.5);
+        nodes.lap.f.frequency.setTargetAtTime(800 + Math.random() * 700, t, 0.3);
+        lapAt = t + 1.4 + Math.random() * 3.2;
+      }
+    }
+    function suspend() { if (ctx && ctx.state === 'running') ctx.suspend().catch(() => {}); }
+    function resume() { if (ctx && enabled) ctx.resume().catch(() => {}); }
+    /* The button: if sound isn't playing, a press starts it (and remembers on); if it is, a press stops it. */
+    function toggle() { setPref(enabled ? 'off' : 'on'); }
+    return { unlock, toggle, tap, rainDrop, stir, step, suspend, resume, set onChange(f) { onChange = f; } };
+  })();
+
+  function initSoundButton() {
+    const btn = document.getElementById('skySound');
+    if (!btn) return;
+    const mark = on => { btn.setAttribute('aria-pressed', String(on)); btn.title = on ? 'Sound on' : 'Sound off'; };
+    sound.onChange = mark;
+    btn.addEventListener('click', e => { e.stopPropagation(); sound.toggle(); });
+    mark(false);
+  }
+  initSoundButton();
+
   function splash(x, y) {
+    sound.unlock();
+    sound.tap(x / worldW, 1);
     addDrop(x, y, 11, -0.4, true);
   }
 
@@ -2560,6 +2735,7 @@ void main() {
       const k = i / n;
       addDrop(x0 + (x1 - x0) * k, y0 + (y1 - y0) * k, 10, -0.3 * gain * (dist / n) / 6);
     }
+    sound.stir(dist * gain * 0.012);
   }
 
   /* A mouse moving over the water without pressing leaves a lighter wake. */
