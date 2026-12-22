@@ -315,6 +315,7 @@ uniform float uSunAmt, uNetAmt;
 uniform vec3 uTint;       // overall colour of the light reaching things (warm at golden hour, blue at night)
 uniform float uExposure;  // how much light there is
 uniform float uDesat;     // colours fade in low light and under cloud
+uniform float uMoon;      // 0..1: moonlight getting through (0 by day and under cloud)
 #define WATER uWaterC
 
 /* Each variety's markings, painted in body space (u along, v across) from the fish's own seed. */
@@ -514,6 +515,17 @@ void main() {
     float sun = exp(-dot(vWorld - sunP, vWorld - sunP) / (2.0 * sunR * sunR));
     col += uSunC * sun * uSunAmt * 0.67;
     col += mix(vec3(1.0, 0.96, 0.88), uSunC, 0.5) * smoothstep(0.78, 1.0, cs.x) * 0.10 * (0.4 + sun) * (1.0 - uDeep) * uNetAmt;
+
+    /* Moonlight on a fish's back. The wavy surface bends the moon's light into the same moving lines
+       that cross the floor, so the back only catches light where a line passes over it: the sheen
+       slides along the fish as it swims, shimmers when a ripple goes by, and is gone a moment later. */
+    if (uMoon > 0.01 && (part < 0.5 || (part > 6.5 && part < 7.5))) {
+      float w = pow(max(sin(3.14159 * clamp(u, 0.0, 1.0)), 0.0), 0.7);
+      float ridge = 1.0 - smoothstep(0.05, 0.6, abs(v) / max(w, 0.05));          // the back faces up, the flanks turn away
+      float focus = smoothstep(0.42, 1.0, cs.x);
+      focus *= focus;                                                             // only where light is gathered into a line
+      col += uSunC * ridge * focus * (1.0 - 0.6 * uDeep) * 0.55 * uMoon;
+    }
   }
   col = mix(col, WATER, floating ? 0.0 : 0.16 + 0.16 * uDeep);
   col *= 1.0 - 0.10 * uDeep;
@@ -1961,7 +1973,7 @@ void main() {
     fishAll = new Float32Array(meshBuf.length * 16);
     turtleAll = new Float32Array(turtleMesh.length * 2);
     fishProg = program(FISH_FRAG, 'koi', ['uWorld', 'uSeed', 'uVariety', 'uFin', 'uDeep', 'uShadow', 'uOffset', 'uTime', 'uField', 'uLight', 'uLightMargin',
-      'uWaterC', 'uSunC', 'uSunPos', 'uSunAmt', 'uNetAmt', 'uTint', 'uExposure', 'uDesat'], FISH_VERT);
+      'uWaterC', 'uSunC', 'uSunPos', 'uSunAmt', 'uNetAmt', 'uTint', 'uExposure', 'uDesat', 'uMoon'], FISH_VERT);
     if (fishProg) {
       fishVao = gl.createVertexArray();
       gl.bindVertexArray(fishVao);
@@ -2283,6 +2295,7 @@ void main() {
         gl.uniform3fv(fu.uSunC, S.sunC); gl.uniform2fv(fu.uSunPos, S.sunPos);
         gl.uniform1f(fu.uSunAmt, S.sunAmt); gl.uniform1f(fu.uNetAmt, S.net);
         gl.uniform3fv(fu.uTint, S.tint); gl.uniform1f(fu.uExposure, S.exposure); gl.uniform1f(fu.uDesat, S.desat);
+        gl.uniform1f(fu.uMoon, S.moon * (1 - S.overcast));                        // clouds hide the moon
       }
       gl.bindVertexArray(fishVao);
       gl.bindBuffer(gl.ARRAY_BUFFER, fishBuf);
