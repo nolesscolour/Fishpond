@@ -1,0 +1,2617 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="An interactive koi pond: tap the water, drag a wake, circle to make a whirlpool.">
+<meta name="theme-color" content="#0f3a44">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='15' fill='%231f6f78'/%3E%3Cellipse cx='16' cy='15' rx='5' ry='9' fill='%23f2efe6'/%3E%3Ccircle cx='16' cy='12' r='3' fill='%23d9462b'/%3E%3C/svg%3E">
+<link rel="preload" href="fonts/dm-mono-400.woff2" as="font" type="font/woff2" crossorigin>
+<title>Koi Pond</title>
+<style>
+  @font-face { font-family: 'DM Mono'; font-style: normal; font-weight: 400; font-display: swap;
+               src: url('fonts/dm-mono-400.woff2') format('woff2'); }
+  :root { --paper: #f2f1ec; --pond-fallback: #3b7179; }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { height: 100%; background: var(--paper); }
+  /* The hero decides the size. The pond fills whatever box it's put in. */
+  .hero { position: relative; width: 100%; height: clamp(420px, 78vh, 1000px); height: clamp(420px, 78svh, 1000px); }
+  .pond { position: absolute; inset: 0; overflow: hidden; background: var(--pond-fallback); }
+  .pond canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+  .pond.no-gl canvas { display: none; }
+
+  /* Light and weather menu: a thin outlined pill, top right. */
+  .sky { position: absolute; top: 16px; right: 16px; z-index: 2; display: flex; flex-direction: column; align-items: flex-end; gap: 8px;
+         font: 400 11px/1 'DM Mono', ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: 0.04em; color: #fff; }
+  .sky-pill, .sky-panel { border: 1px solid rgba(255, 255, 255, 0.72); background: rgba(10, 34, 40, 0.18);
+         -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); text-shadow: 0 1px 2px rgba(0, 20, 26, 0.35); }
+  .sky-pill { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 14px; border-radius: 999px;
+         color: inherit; font: inherit; letter-spacing: inherit; cursor: pointer; transition: border-color 0.2s, background 0.2s; }
+  .sky-pill:hover { border-color: #fff; background: rgba(10, 34, 40, 0.26); }
+  .sky-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--sky-dot, #ffe2a8); box-shadow: 0 0 6px var(--sky-dot, #ffe2a8); transition: background 1s, box-shadow 1s; }
+  .sky-chev { width: 7px; height: 7px; border-right: 1px solid currentColor; border-bottom: 1px solid currentColor; transform: translateY(-2px) rotate(45deg); transition: transform 0.2s; }
+  .sky.open .sky-chev { transform: translateY(1px) rotate(-135deg); }
+  .sky-panel { border-radius: 18px; padding: 12px; display: grid; gap: 10px; max-width: calc(100vw - 32px);
+         opacity: 0; transform: translateY(-4px); pointer-events: none; transition: opacity 0.18s, transform 0.18s; }
+  .sky.open .sky-panel { opacity: 1; transform: none; pointer-events: auto; }
+  .sky-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .sky-k { width: 40px; opacity: 0.75; text-transform: uppercase; font-size: 10px; letter-spacing: 0.08em; }
+  .sky-opt { height: 26px; padding: 0 10px; border-radius: 999px; border: 1px solid rgba(255, 255, 255, 0.42); background: transparent;
+         color: inherit; font: inherit; letter-spacing: inherit; text-shadow: inherit; cursor: pointer; transition: border-color 0.15s, background 0.15s, color 0.15s; }
+  .sky-opt:hover { border-color: #fff; }
+  .sky-opt[aria-pressed="true"] { background: rgba(255, 255, 255, 0.92); border-color: #fff; color: #0d2b31; text-shadow: none; }
+  .sky-pill:focus-visible, .sky-opt:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+  @media (max-width: 520px) { .sky { top: 12px; right: 12px; } .sky-k { width: 100%; } }
+  /* Paper grain sits on top as a static image, so the GPU never has to draw it. */
+  .pond::after { content: ''; position: absolute; inset: 0; pointer-events: none; background-image: var(--grain, none); background-size: 160px 160px; mix-blend-mode: overlay; opacity: 0.22; }
+</style>
+</head>
+<body>
+<section class="hero">
+<div class="pond" id="pond"><canvas id="water" aria-label="Koi pond"></canvas>
+  <div class="sky" id="sky">
+    <button class="sky-pill" id="skyPill" type="button" aria-expanded="false" aria-controls="skyPanel">
+      <span class="sky-dot" aria-hidden="true"></span><span id="skyLabel">Now</span><span class="sky-chev" aria-hidden="true"></span>
+    </button>
+    <div class="sky-panel" id="skyPanel" role="group" aria-label="Light and weather">
+      <div class="sky-row" role="group" aria-label="Time of day">
+        <span class="sky-k" aria-hidden="true">Time</span>
+        <button class="sky-opt" type="button" data-time="auto" aria-pressed="true">Now</button>
+        <button class="sky-opt" type="button" data-time="dawn" aria-pressed="false">Dawn</button>
+        <button class="sky-opt" type="button" data-time="day" aria-pressed="false">Day</button>
+        <button class="sky-opt" type="button" data-time="golden" aria-pressed="false">Golden hour</button>
+        <button class="sky-opt" type="button" data-time="dusk" aria-pressed="false">Dusk</button>
+        <button class="sky-opt" type="button" data-time="night" aria-pressed="false">Night</button>
+      </div>
+      <div class="sky-row" role="group" aria-label="Rain">
+        <span class="sky-k" aria-hidden="true">Rain</span>
+        <button class="sky-opt" type="button" data-rain="0" aria-pressed="true">Off</button>
+        <button class="sky-opt" type="button" data-rain="1" aria-pressed="false">Light</button>
+        <button class="sky-opt" type="button" data-rain="2" aria-pressed="false">Heavy</button>
+      </div>
+    </div>
+  </div>
+</div>
+</section>
+<script>
+(() => {
+  'use strict';
+
+  const pond = document.getElementById('pond');
+  const canvas = document.getElementById('water');
+  if (!pond || !canvas) return;
+
+  /*
+   * World units. One unit is about one CSS pixel on a mid-size screen. The unit grows or shrinks
+   * with the pond's area (not its width), clamped, so a phone gets slightly smaller light cells
+   * and a big monitor slightly bigger ones, but nothing turns tiny or huge.
+   */
+  const WORLD_REF = 790;               // sqrt(1000 x 625): the pond size where 1 unit = 1 CSS px
+  const UNIT_MIN = 0.6, UNIT_MAX = 1.5;
+
+  /* Rendering budget. The water is soft, so it renders at or below 1.5x and the picture is upscaled. */
+  /*
+   * Quality tiers. The pond picks one from the device at start, then steps down on its own if frames
+   * run slow even at the lowest resolution, and back up (never above where it started) when there's
+   * room again. Force one with ?pond=high|mid|low|lowest in the page URL.
+   *   pixels/dpr: render budget   light: light-net resolution (fraction of the render size)
+   *   taps: shadow softness passes   cell: water simulation cell size   grass: grass layers   fps: frame cap
+   */
+  const TIERS = [
+    { name: 'high',   pixels: 1.6e6, dpr: 1.5,  light: 0.5,  taps: 4, cell: 4, grass: 2, fps: 60 },
+    { name: 'mid',    pixels: 1.1e6, dpr: 1.25, light: 0.4,  taps: 2, cell: 5, grass: 2, fps: 60 },
+    { name: 'low',    pixels: 0.7e6, dpr: 1,    light: 0.33, taps: 1, cell: 6, grass: 1, fps: 60 },
+    { name: 'lowest', pixels: 0.45e6, dpr: 1,   light: 0.3,  taps: 1, cell: 7, grass: 1, fps: 30 }
+  ];
+  let tierIdx = 0, tierStart = 0, tier = TIERS[0];
+  const QUALITY_MIN = 0.5;             // adaptive resolution never drops below half
+
+  /* Water surface simulation: a height grid stepped at a fixed 60 steps per second. */
+  const SIM_MAX = 384;                 // longest grid side
+  const SIM_STEP = 1 / 60;
+  const SIM_DAMP = 0.994;              // per step; lower = ripples die sooner
+  const SIM_MARGIN = 90;               // hidden water beyond each edge; waves die out there instead of bouncing
+  const MAX_DROPS = 8;                 // drops per pass in the shader
+  const FIELD_DIV = 4;                 // slow fields render at 1/4 of the canvas size
+  const LIGHT_MARGIN = 60;             // light net is drawn a little past every edge, world units
+  const FPS_CAP = 60;                  // 120 Hz screens don't need the water redrawn twice as often
+
+  const VERT = `#version 300 es
+layout(location = 0) in vec2 aPos;
+void main() { gl_Position = vec4(aPos, 0.0, 1.0); }`;
+
+  /* One step of the water surface: each cell is pulled toward the average of its neighbours.
+     r = height, g = vertical speed. The grid runs past the visible pond on every side, and in that
+     hidden border the water gets steadily stiller, so waves fade out there instead of bouncing back.
+     b = stir: how agitated the water is right now; it builds up as waves pass and fades over a few seconds.
+     a = phase: how far the light pattern has been pushed along by past stirring; it never resets,
+         so once the water calms, the pattern there has settled into a new arrangement. */
+  const SIM_FRAG = `#version 300 es
+precision highp float;
+uniform sampler2D uPrev;
+uniform vec2 uTexel;
+uniform float uDamp;
+uniform float uSponge;   // width of the absorbing border, in cells
+out vec4 o;
+void main() {
+  vec2 uv = gl_FragCoord.xy * uTexel;
+  vec4 s = texture(uPrev, uv);
+  vec4 L = texture(uPrev, uv - vec2(uTexel.x, 0.0));
+  vec4 R = texture(uPrev, uv + vec2(uTexel.x, 0.0));
+  vec4 U = texture(uPrev, uv - vec2(0.0, uTexel.y));
+  vec4 D = texture(uPrev, uv + vec2(0.0, uTexel.y));
+  vec4 nAvg = (L + R + U + D) * 0.25;
+  float avg = nAvg.r;
+  vec2 cellsFromEdge = min(gl_FragCoord.xy, 1.0 / uTexel - gl_FragCoord.xy);
+  float calm = smoothstep(0.0, uSponge, min(cellsFromEdge.x, cellsFromEdge.y));
+  float edgeDamp = mix(0.82, 1.0, calm * calm);
+  float v = (s.g + (avg - s.r) * 2.0) * uDamp * edgeDamp;
+  float h = (s.r + v) * 0.9995 * mix(0.9, 1.0, calm);
+  /* A touch of smoothing: real water can't hold ripples smaller than a grid cell, so the
+     cell-sized zig-zag that otherwise shows up as a dotted mesh is ironed out each step. */
+  h = mix(h, avg, 0.07);
+
+  float energy = abs(v) * 6.0 + abs(s.r) * 1.5;
+  float stir = min(mix(s.b, nAvg.b, 0.25) * 0.985 + energy, 3.0) * calm;
+  float phase = mix(s.a, nAvg.a, 0.25) + stir * 0.015;
+  o = vec4(h, v, stir, phase);
+}`;
+
+  /* Pushes the surface down (or up) in soft round dents: taps, drags, later pellets and fish. */
+  const DROP_FRAG = `#version 300 es
+precision highp float;
+uniform sampler2D uPrev;
+uniform vec2 uTexel;
+uniform vec2 uWorld;
+#define MAX_DROPS ${MAX_DROPS}
+uniform vec4 uDrops[MAX_DROPS];   // x, y, radius (world units), strength
+uniform int uCount;
+out vec4 o;
+void main() {
+  vec2 uv = gl_FragCoord.xy * uTexel;
+  vec4 s = texture(uPrev, uv);
+  vec2 pw = uv * uWorld;
+  for (int i = 0; i < MAX_DROPS; i++) {
+    if (i >= uCount) break;
+    vec4 d = uDrops[i];
+    float dist = length(pw - d.xy);
+    if (dist < d.z) { float f = 0.5 + 0.5 * cos(3.14159265 * dist / d.z); s.r += d.w * f * f; }
+  }
+  o = s;
+}`;
+
+  const NOISE = `/* Integer hash: no sin(), which is slow on many phone GPUs. */
+uint hu(uvec2 v) {
+  uint h = v.x * 0x8da6b343u + v.y * 0xd8163841u;
+  h ^= h >> 15; h *= 0x2c1b3c6du; h ^= h >> 12; h *= 0x297a2d39u; h ^= h >> 15;
+  return h;
+}
+float hash1(vec2 p) { return float(hu(uvec2(ivec2(p)))) * (1.0 / 4294967296.0); }
+vec2 hash2(vec2 p) {
+  uint h = hu(uvec2(ivec2(p)));
+  uint g = (h ^ (h >> 13)) * 0x9e3779b1u;
+  return vec2(float(h), float(g)) * (1.0 / 4294967296.0);
+}
+float vnoise(vec2 p) {
+  vec2 i = floor(p), f = fract(p), u = f * f * (3.0 - 2.0 * f);
+  float a = hash1(i), b = hash1(i + vec2(1, 0)), c = hash1(i + vec2(0, 1)), d = hash1(i + vec2(1, 1));
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+/* Two and three layer noise. The slow, large fields only need two. */
+float fbm2(vec2 p) { return 0.5 * vnoise(p) + 0.25 * vnoise(p * 2.03 + 17.1); }
+float fbm3(vec2 p) { return fbm2(p) + 0.125 * vnoise(p * 4.12 + 51.4); }
+`;
+
+  /* Slow, soft fields drawn at a quarter of the resolution, then stretched over the pond:
+     r,g = gentle surface drift (also bends the light net), b = depth, a = floor mottling. */
+  const FIELD_FRAG = `#version 300 es
+precision highp float;
+out vec4 o;
+uniform vec2 uFieldRes;
+uniform vec2 uWorld;
+uniform float uTime;
+${NOISE}
+void main() {
+  vec2 p = gl_FragCoord.xy / uFieldRes * uWorld;
+  float t = uTime;
+  vec2 drift = vec2(fbm2(p * 0.0045 + vec2(t * 0.09, t * 0.05)), fbm2(p * 0.0045 + vec2(3.1 - t * 0.06, 7.7 + t * 0.08)));
+  float depthN = fbm2(p * 0.0021 + vec2(11.3, 4.2) + t * 0.004);
+  float mott = fbm3(p * 0.011 + vec2(3.7, 1.9));
+  o = vec4(drift / 0.75, depthN / 0.75, mott / 0.875);
+}`;
+
+  const CAUSTIC = `/* Moving cell field. Returns distance to the nearest cell border (0 on the border). */
+float cells(vec2 p, float t) {
+  vec2 i = floor(p), f = fract(p);
+  float d1 = 8.0, d2 = 8.0;
+  for (int y = -1; y <= 1; y++) {
+    for (int x = -1; x <= 1; x++) {
+      vec2 g = vec2(float(x), float(y));
+      vec2 o = 0.5 + 0.42 * sin(t + 6.2831 * hash2(i + g));
+      vec2 r = g + o - f;
+      float d = dot(r, r);
+      if (d < d1) { d2 = d1; d1 = d; } else if (d < d2) { d2 = d; }
+    }
+  }
+  return sqrt(d2) - sqrt(d1);
+}
+
+/* Light net on the floor: two drifting cell layers, bent by slow noise so the lines wobble.
+   soft (0..1) widens and blurs the lines where the water is deeper. bend comes from ripples. */
+vec2 caustic(vec2 p, float t, float soft, vec2 bend, float phase, vec2 warp) {
+  vec2 q = p / 105.0 + warp * 1.9 + bend;
+  float e1 = cells(q, t * 0.45 + phase * 1.1);
+  float e2 = cells(q * 1.6 + 4.1, t * 0.6 + 1.7 + phase * 1.5);
+  float w = 1.0 + 0.8 * soft;
+  float l1 = 1.0 - smoothstep(0.0, 0.20 * w, e1);
+  float l2 = 1.0 - smoothstep(0.0, 0.26 * w, e2);
+  float net = clamp(l1 * 0.55 + l1 * l2 * 0.85 + l2 * 0.07, 0.0, 1.0);
+  float halo = 1.0 - smoothstep(0.0, 0.6 * (1.0 + 0.5 * soft), e1);
+  return vec2(net, halo);
+}
+`;
+
+  /* ---------- Koi ---------- */
+
+  /* Koi are drawn as meshes in world units: x, y, then u (0 nose -> 1 tail), v (-1..1 across), part. */
+  const FISH_VERT = `#version 300 es
+layout(location = 0) in vec2 aPos;
+layout(location = 1) in vec3 aAttr;
+uniform vec2 uWorld;
+uniform vec2 uOffset;     // shadows are the same mesh drawn shifted along the sunlight
+out vec3 vAttr;
+out vec2 vWorld;
+void main() {
+  vAttr = aAttr;
+  vWorld = aPos;
+  vec2 c = (aPos + uOffset) / uWorld;
+  gl_Position = vec4(c.x * 2.0 - 1.0, 1.0 - c.y * 2.0, 0.0, 1.0);
+}`;
+
+  /* part 0 = body, 1 = tail fan, 2 = side fin. Output is premultiplied alpha. */
+  const FISH_FRAG = `#version 300 es
+precision highp float;
+in vec3 vAttr;
+out vec4 o;
+uniform float uSeed;
+uniform float uVariety;   // 0 kohaku, 1 showa, 2 sanke, 3 yamabuki, 4 ogon, 5 orange
+uniform vec3 uFin;        // fin and tail tint
+uniform float uDeep;      // 0 mid-water, 1 down on the floor (more water in between)
+uniform float uShadow;    // > 0: draw this mesh as a soft shadow of that strength instead
+uniform float uTime;
+uniform vec2 uWorld;
+uniform sampler2D uField; // slow fields
+uniform sampler2D uLight; // the light net, see LIGHT_FRAG
+uniform float uLightMargin;
+in vec2 vWorld;
+${NOISE}
+const vec3 WHITE = vec3(0.97, 0.95, 0.90);
+const vec3 RED = vec3(0.86, 0.26, 0.11);
+const vec3 INK = vec3(0.09, 0.09, 0.10);
+uniform vec3 uWaterC;     // the water's colour right now (time of day)
+uniform vec3 uSunC;       // sun or moon colour
+uniform vec2 uSunPos;
+uniform float uSunAmt, uNetAmt;
+uniform vec3 uTint;       // overall colour of the light reaching things (warm at golden hour, blue at night)
+uniform float uExposure;  // how much light there is
+uniform float uDesat;     // colours fade in low light and under cloud
+#define WATER uWaterC
+
+/* Each variety's markings, painted in body space (u along, v across) from the fish's own seed. */
+vec3 bodyColour(float u, float v) {
+  float n = fbm2(vec2(u * 5.2, v * 1.5) + uSeed * 13.7);
+  float head = 1.0 - smoothstep(0.08, 0.30, u);
+  float nose = smoothstep(0.035, 0.075, u);
+  if (uVariety < 0.5) {                       // kohaku: white with red, red cap on the head
+    n += 0.16 * head - 0.08 * smoothstep(0.72, 1.0, u);
+    return mix(WHITE, RED, smoothstep(0.395, 0.455, n) * nose);
+  } else if (uVariety < 1.5) {                // showa: black with red and white
+    float m = fbm2(vec2(u * 4.0, v * 1.3) + uSeed * 7.1 + 20.0);
+    vec3 c = mix(INK, RED, smoothstep(0.40, 0.46, n + 0.10 * head));
+    return mix(c, WHITE, smoothstep(0.44, 0.50, m) * (1.0 - 0.6 * head));
+  } else if (uVariety < 2.5) {                // sanke: white, red patches, small black spots
+    vec3 c = mix(WHITE, RED, smoothstep(0.40, 0.46, n + 0.10 * head) * nose);
+    float sp = vnoise(vec2(u * 16.0, v * 3.0) + uSeed * 3.3);
+    return mix(c, INK, smoothstep(0.78, 0.84, sp) * smoothstep(0.18, 0.30, u));
+  } else if (uVariety < 3.5) {                // yamabuki: solid gold
+    return vec3(0.96, 0.76, 0.26);
+  } else if (uVariety < 4.5) {                // ogon: platinum
+    return vec3(0.86, 0.88, 0.86);
+  }
+  return vec3(0.95, 0.50, 0.16);              // plain orange
+}
+void main() {
+  float u = vAttr.x, v = vAttr.y, part = vAttr.z;
+  float aa = max(fwidth(v) * 1.5, 0.02);
+  vec3 col;
+  float a;
+
+  /* Shadow pass: only the outline matters (it's blurred and dark), so skip all the colour work.
+     Strips (fish body, tail) fade at their sides; everything else is close enough to an oval. */
+  if (uShadow > 0.0) {
+    float sa;
+    if (part < 1.5) {
+      sa = 1.0 - smoothstep(1.0 - aa, 1.0, abs(v));
+      if (part > 0.5) sa *= (1.0 - smoothstep(0.6, 1.0, u)) * 0.6;   // the tail is sheer
+    } else {
+      sa = 1.0 - smoothstep(0.8, 1.0, length(vec2(u * 2.0 - 1.0, v)));
+      if (part > 1.5 && part < 2.5) sa *= 0.5;                          // so are the side fins
+    }
+    sa *= uShadow;
+    o = vec4(vec3(0.02, 0.06, 0.07) * sa, sa);
+    return;
+  }
+
+  if (part < 0.5) {
+    col = bodyColour(u, v);
+    float roundness = sqrt(max(0.0, 1.0 - v * v));          // body seen from above is a rounded back
+    col *= mix(0.60, 1.04, roundness);
+    float sheen = (uVariety > 2.5 && uVariety < 4.5) ? 0.20 : 0.07;   // metallic koi shine more
+    col += vec3(sheen) * smoothstep(0.7, 1.0, roundness) * (1.0 - u);
+    /* the dorsal fin, seen edge-on from above as a faint ridge down the back */
+    col *= 1.0 - 0.10 * (1.0 - smoothstep(0.0, 0.14, abs(v))) * smoothstep(0.28, 0.40, u) * (1.0 - smoothstep(0.68, 0.84, u));
+    /* eyes near the sides of the head */
+    float e = length(vec2((u - 0.085) / 0.022, (abs(v) - 0.62) / 0.17));
+    col = mix(col, vec3(0.07, 0.07, 0.08), 1.0 - smoothstep(0.65, 1.0, e));
+    a = 1.0 - smoothstep(1.0 - aa, 1.0, abs(v));
+  } else if (part < 1.5) {
+    /* Tail fan: sheer, forked at the tip, with fine rays. */
+    float reach = 0.60 + 0.40 * pow(abs(v), 0.8);
+    float tip = 1.0 - smoothstep(reach - 0.08, reach, u);
+    float rays = 0.93 + 0.07 * sin(v * 22.0);
+    col = mix(WHITE, uFin, 0.35) * rays;
+    a = (1.0 - smoothstep(1.0 - aa, 1.0, abs(v))) * tip * mix(0.70, 0.28, u);
+  } else if (part < 2.5) {
+    /* Side fin: a rounded, sheer paddle with rays fanning from the base. */
+    vec2 q = vec2(u * 2.0 - 1.0, v);
+    float shape = 1.0 - smoothstep(0.80, 1.0, length(q));
+    float rays = 0.93 + 0.07 * sin(atan(q.y, q.x + 1.3) * 26.0);
+    col = mix(WHITE, uFin, 0.2) * rays;
+    a = shape * mix(0.65, 0.28, u);
+  } else if (part < 3.5) {
+    /* Ribbon leaf: deep green at the root, lighter and sheerer toward the tip as it nears the
+       sunlit surface, with a pale midrib down the middle. */
+    col = mix(vec3(0.09, 0.30, 0.21), vec3(0.38, 0.64, 0.40), smoothstep(0.0, 1.0, u));
+    col *= 0.82 + 0.18 * (1.0 - abs(v));
+    col += vec3(0.07, 0.09, 0.05) * (1.0 - smoothstep(0.0, 0.18, abs(v))) * (1.0 - u * 0.6);
+    a = (1.0 - smoothstep(1.0 - aa, 1.0, abs(v))) * mix(0.95, 0.62, u) * (1.0 - smoothstep(0.9, 1.0, u));
+    col = mix(col, WATER, 0.22 * (1.0 - u));       // the deep end sits further down in the water
+  } else if (part < 4.95) {
+    /* Floating moss frond: a small leaf on the surface. tone (packed into part) picks its colour,
+       from fresh yellow-green through deep green to a few older, yellowing or browning ones.
+       Some ride low in the water and look softer and a touch blue. */
+    float tone = fract(part) / 0.9;
+    vec2 q = vec2(u * 2.0 - 1.0, v);
+    q.x *= 1.0 + 0.18 * q.y;                          // slightly egg-shaped, not a perfect dot
+    float r = length(q);
+    vec3 fresh = vec3(0.50, 0.70, 0.24), deepG = vec3(0.24, 0.44, 0.16), old = vec3(0.62, 0.58, 0.26);
+    vec3 base = tone < 0.85 ? mix(fresh, deepG, tone / 0.85) : mix(deepG, old, (tone - 0.85) / 0.15);
+    col = base * mix(0.78, 1.08, 1.0 - r * r);
+    col += vec3(0.07, 0.08, 0.04) * (1.0 - smoothstep(0.0, 0.55, length(q - vec2(-0.35, -0.35))));
+    float low = fract(tone * 7.31);                   // how far this one sits in the water
+    col = mix(col, WATER, low * 0.28);
+    a = (1.0 - smoothstep(0.82, 1.0, r)) * mix(0.95, 0.7, low);
+  } else if (part < 5.5) {
+    /* Turtle shell (slider): olive dome, darker seams between the scutes, a rim of marginal
+       plates, faint yellow streaks, and a soft highlight from the sun at the top left. */
+    vec2 q = vec2(v, u * 2.0 - 1.0);                 // x across, y along (front = -1)
+    float r = length(q);
+    float dome = sqrt(max(0.0, 1.0 - r * r));
+    col = vec3(0.33, 0.38, 0.20) * mix(0.66, 1.15, dome);
+    float inner = step(r, 0.82);
+    float seam = (1.0 - smoothstep(0.0, 0.035, abs(abs(q.x) - 0.30))) * inner;
+    float cy = abs(q.x) < 0.30 ? q.y : q.y + 0.17;  // centre and side rows are staggered
+    float row = abs(fract(cy * 1.45 + 0.5) - 0.5) / 1.45;
+    seam = max(seam, (1.0 - smoothstep(0.0, 0.03, row)) * inner);
+    seam = max(seam, 1.0 - smoothstep(0.0, 0.03, abs(r - 0.84)));
+    float tick = abs(fract(atan(q.y, q.x) * 22.0 / 6.2831) - 0.5);
+    seam = max(seam, (1.0 - smoothstep(0.0, 0.08, tick)) * step(0.84, r));
+    col = mix(col, vec3(0.14, 0.16, 0.09), seam * 0.6);
+    col = mix(col, vec3(0.62, 0.58, 0.28), (1.0 - smoothstep(0.0, 0.04, abs(r - 0.965))) * 0.5);   // pale shell edge
+    col = mix(col, vec3(0.70, 0.66, 0.30), 0.14 * smoothstep(0.55, 0.78, vnoise(q * 7.0 + uSeed * 5.0)) * dome * inner);
+    col += vec3(0.10, 0.10, 0.08) * (1.0 - smoothstep(0.0, 0.65, length(q - vec2(-0.32, -0.38))));
+    a = 1.0 - smoothstep(1.0 - aa * 2.0, 1.0, r);
+  } else if (part < 7.5) {
+    /* Turtle skin: dark green with yellow stripes. part 6 = limbs and tail, part 7 = head,
+       which also gets the red patch behind each eye that gives sliders their name. */
+    vec2 q = vec2(u * 2.0 - 1.0, v);
+    if (part > 6.5) q.y /= mix(0.62, 1.0, smoothstep(0.0, 0.55, u));   // head: narrow neck, rounder snout
+    float r = length(q);
+    col = vec3(0.22, 0.30, 0.15);
+    col = mix(col, vec3(0.70, 0.68, 0.34), smoothstep(0.70, 0.92, sin(v * 6.5) * 0.5 + 0.5) * 0.35);
+    if (part > 6.5) {
+      float ear = length(vec2((u - 0.42) / 0.16, (abs(v) - 0.62) / 0.26));
+      col = mix(col, vec3(0.78, 0.17, 0.09), 1.0 - smoothstep(0.7, 1.0, ear));
+      float eye = length(vec2((u - 0.70) / 0.07, (abs(v) - 0.56) / 0.17));
+      col = mix(col, vec3(0.05, 0.05, 0.04), 1.0 - smoothstep(0.65, 1.0, eye));
+    }
+    col *= mix(0.70, 1.05, sqrt(max(0.0, 1.0 - v * v)));
+    a = 1.0 - smoothstep(0.86, 1.0, r);
+  } else if (part < 8.5) {
+    /* Stone in the rock mound: grey, patched with moss, rounded, lit from the top left. */
+    vec2 q = vec2(u * 2.0 - 1.0, v);
+    float n = fbm3(q * 4.5 + uSeed * 4.0);
+    float r = length(q) + 0.10 * (n - 0.35);
+    float dome = sqrt(max(0.0, 1.0 - min(r * r, 1.0)));
+    vec3 stone = vec3(0.52, 0.51, 0.46) * (0.85 + 0.3 * vnoise(q * 14.0 + uSeed));
+    col = mix(stone, vec3(0.31, 0.44, 0.24), smoothstep(0.36, 0.52, n + dome * 0.10) * 0.85);
+    col *= mix(0.62, 1.12, dome);
+    col += vec3(0.08) * (1.0 - smoothstep(0.0, 0.7, length(q - vec2(-0.35, -0.40))));
+    a = 1.0 - smoothstep(0.86, 1.0, r);
+  } else if (part < 9.95) {
+    /* Bushy red pond plant leaf (like rotala or ludwigia): red, orange or pink, paler at the tip. */
+    float tone = fract(part) / 0.9;
+    float w = pow(max(sin(3.14159 * clamp(u, 0.0, 1.0)), 0.0), 0.7);
+    float edge = abs(v) / max(w, 0.05);
+    vec3 c1 = vec3(0.70, 0.17, 0.12), c2 = vec3(0.92, 0.46, 0.17), c3 = vec3(0.85, 0.36, 0.44);
+    vec3 base = tone < 0.5 ? mix(c1, c2, tone * 2.0) : mix(c2, c3, (tone - 0.5) * 2.0);
+    col = base * mix(0.68, 1.10, u) * (0.86 + 0.14 * (1.0 - abs(v)));
+    col = mix(col, base * 0.6, (1.0 - smoothstep(0.0, 0.14, abs(v))) * 0.45);
+    a = 1.0 - smoothstep(0.82, 1.0, edge);
+  } else if (part < 10.95) {
+    /* Lily pad: round, with the slit running in to the middle, faint veins, a reddish rim, waxy sheen. */
+    float tone = fract(part) / 0.9;
+    vec2 q = vec2(u * 2.0 - 1.0, v);
+    float r = length(q), ang = atan(q.y, q.x);
+    float slit = (1.0 - smoothstep(0.07, 0.12, abs(ang))) * smoothstep(0.04, 0.12, r);
+    vec3 g = mix(vec3(0.33, 0.55, 0.21), vec3(0.20, 0.40, 0.16), tone);
+    g = mix(g, vec3(0.58, 0.56, 0.24), smoothstep(0.85, 1.0, tone) * 0.6);
+    float vein = 1.0 - smoothstep(0.0, 0.10, abs(fract(ang * 15.0 / 6.2831) - 0.5) * 2.0);
+    col = g * (0.88 + 0.14 * r);
+    col = mix(col, g * 1.22, vein * 0.30 * smoothstep(0.12, 0.35, r));
+    col = mix(col, vec3(0.56, 0.30, 0.22), smoothstep(0.90, 1.0, r) * 0.45);
+    col += vec3(0.11, 0.11, 0.07) * (1.0 - smoothstep(0.0, 0.7, length(q - vec2(-0.30, -0.35))));
+    a = (1.0 - smoothstep(0.93, 1.0, r)) * (1.0 - slit);
+  } else if (part < 11.5) {
+    /* Lily petal: white at the tip, blushing pink toward the base. */
+    float w = pow(max(sin(3.14159 * clamp(u, 0.0, 1.0)), 0.0), 0.55);
+    float edge = abs(v) / max(w, 0.05);
+    col = mix(vec3(0.93, 0.55, 0.68), vec3(1.0, 0.94, 0.95), smoothstep(0.1, 0.9, u));
+    col *= 0.88 + 0.12 * (1.0 - abs(v));
+    a = 1.0 - smoothstep(0.85, 1.0, edge);
+  } else {
+    /* Lily centre: golden stamens. */
+    vec2 q = vec2(u * 2.0 - 1.0, v);
+    float r = length(q);
+    col = mix(vec3(0.98, 0.80, 0.25), vec3(0.85, 0.58, 0.12), r);
+    col *= 0.85 + 0.15 * step(0.5, vnoise(q * 9.0 + uSeed));
+    a = 1.0 - smoothstep(0.80, 1.0, r);
+  }
+
+
+  /* Seen through water: a little of the water's colour, a little less contrast, more for things
+     down on the floor. Floating moss and lilies are on the surface, so they keep their own colour. */
+  bool floating = (part > 3.5 && part < 4.95) || part > 9.95;
+
+  /* Underwater things catch the same moving light net as the floor (a little shifted, since they
+     are higher up), warm sun toward the top left, and small bright glints where the net is brightest. */
+  if (!floating) {
+    vec2 cs = texture(uLight, (vWorld + 17.0 + uLightMargin) / (uWorld + 2.0 * uLightMargin)).rg;
+    float lit = cs.x * (1.0 - 0.45 * uDeep);
+    col *= 0.93 + 0.36 * lit * uNetAmt;
+    vec2 sunP = uWorld * uSunPos;
+    float sunR = 0.38 * max(uWorld.x, uWorld.y);
+    float sun = exp(-dot(vWorld - sunP, vWorld - sunP) / (2.0 * sunR * sunR));
+    col += uSunC * sun * uSunAmt * 0.67;
+    col += mix(vec3(1.0, 0.96, 0.88), uSunC, 0.5) * smoothstep(0.78, 1.0, cs.x) * 0.10 * (0.4 + sun) * (1.0 - uDeep) * uNetAmt;
+  }
+  col = mix(col, WATER, floating ? 0.0 : 0.16 + 0.16 * uDeep);
+  col *= 1.0 - 0.10 * uDeep;
+  if (part < 2.5 || (part > 4.95 && part < 7.5)) col *= 0.95;   // animals sit under the water, a little less light reaches them
+
+  /* Time of day and weather: how much light, what colour it is, how much colour survives. */
+  col *= uTint * uExposure;
+  col = mix(col, vec3(dot(col, vec3(0.30, 0.55, 0.15))) * vec3(0.92, 0.98, 1.06), uDesat);
+  o = vec4(col * a, a);
+}`;
+
+  /* The light net, drawn once per frame at reduced resolution, a little past the pond's edges.
+     Water, fish, turtles and plants all read it from here instead of each working it out per pixel.
+     r = the net, g = its soft halo. Ripples and whirlpools bend it by shifting where it's read. */
+  const LIGHT_FRAG = `#version 300 es
+precision highp float;
+out vec4 o;
+uniform vec2 uLightRes;
+uniform vec2 uWorld;
+uniform float uMargin;
+uniform float uTime;
+uniform sampler2D uField;
+uniform sampler2D uSim;
+uniform vec2 uSimWorld;
+uniform float uSimMargin;
+uniform float uSimOn;
+${NOISE}
+${CAUSTIC}
+void main() {
+  vec2 p = gl_FragCoord.xy / uLightRes * (uWorld + 2.0 * uMargin) - uMargin;
+  vec4 fld = texture(uField, clamp(p / uWorld, 0.0, 1.0));
+  vec2 warp = fld.rg * 0.75 - 0.375;
+  float depth = smoothstep(0.30, 0.56, fld.b * 0.75);
+  float phase = texture(uSim, (p + uSimMargin) / uSimWorld).a * uSimOn;
+  o = vec4(caustic(p, uTime, depth, vec2(0.0), phase, warp), 0.0, 1.0);
+}`;
+
+  const FRAG = `#version 300 es
+precision highp float;
+out vec4 outColor;
+uniform vec2 uRes;       // canvas size in device px
+uniform float uScale;    // device px per world unit
+uniform float uTime;
+uniform vec2 uWorld;     // pond size in world units
+uniform sampler2D uSim;  // water surface height
+uniform vec2 uSimTexel;
+uniform float uSimOn;
+uniform vec2 uSimWorld;   // simulated area incl. hidden border, world units
+uniform float uSimMargin; // hidden border width, world units
+uniform sampler2D uField;  // slow fields, see FIELD_FRAG
+uniform vec4 uVortex;      // whirlpool: centre x, y, radius (world units), strength (signed by spin direction)
+uniform sampler2D uLight;  // the light net, see LIGHT_FRAG
+uniform float uLightMargin;
+/* Sky: set by the time of day and rain (see the Sky section in the script). */
+uniform vec3 uDeepC, uFloorC, uLightC;   // water colours: deep cells, shallow floor, light net
+uniform vec3 uSunC;                      // colour of the sun, or the moon at night
+uniform vec2 uSunPos;                    // where it sits, as a fraction of the pond
+uniform float uSunAmt, uNetAmt, uGlintAmt, uShimAmt;
+uniform float uMoon;                     // 0..1: a moon's reflection lying on the water
+uniform float uOvercast;                 // 0..1: rain clouds flatten the light
+
+${NOISE}
+/* From the simulated height grid: slope (xy), height (z) and curvature (w).
+   Curvature is what focuses light: a crest gathers it into a bright band, a trough spreads it thin. */
+/* Short grass seen from above: one blade per small cell, each a tapered stroke from its root.
+   lean pushes the tips (current, ripples, wakes). Returns (coverage, how far along the blade). */
+vec2 grassLayer(vec2 p, vec2 lean, float aa, float CELL, float salt) {
+  vec2 i = floor(p / CELL);
+  float cov = 0.0, along = 0.0;
+  for (int y = -1; y <= 1; y++) {
+    for (int x = -1; x <= 1; x++) {
+      vec2 c = i + vec2(float(x), float(y));
+      vec2 h = hash2(c + 71.0 + salt);
+      /* blades in a patch mostly lie the same way, with some spread */
+      vec2 dir = normalize(vec2(0.55, 0.83) + (hash2(c + 13.0 + salt) - 0.5) * 1.3);
+      float len = 10.0 + h.y * 12.0;
+      vec2 root = (c + h) * CELL;
+      vec2 tip = root + dir * len * 0.5 + lean * len;
+      vec2 pa = p - root, ba = tip - root;
+      float k = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-4), 0.0, 1.0);
+      float w = mix(1.25, 0.3, k);
+      float m = 1.0 - smoothstep(w - aa, w + aa, length(pa - ba * k));
+      if (m > cov) { cov = m; along = k; }
+    }
+  }
+  return vec2(cov, along);
+}
+uniform float uGrass;       // grass layers: 2, or 1 on slower devices
+vec2 grass(vec2 p, vec2 lean, float aa) {
+  vec2 a = grassLayer(p, lean, aa, 6.5, 0.0);
+  if (uGrass < 1.5) return a;
+  vec2 b = grassLayer(p + 2.7, lean * 1.15, aa, 5.1, 37.0);
+  return b.x > a.x ? b : a;
+}
+
+vec4 surface(vec2 p, out vec2 stirPhase) {
+  vec2 uv = (p + uSimMargin) / uSimWorld;
+  vec2 o = uSimTexel * 1.5;   // read slightly wider than one cell so grid-sized jitter doesn't show
+  float hL = texture(uSim, uv - vec2(o.x, 0.0)).r;
+  float hR = texture(uSim, uv + vec2(o.x, 0.0)).r;
+  float hU = texture(uSim, uv - vec2(0.0, o.y)).r;
+  float hD = texture(uSim, uv + vec2(0.0, o.y)).r;
+  vec4 c = texture(uSim, uv);
+  stirPhase = c.ba * uSimOn;
+  return vec4((hR - hL) * 0.5, (hD - hU) * 0.5, c.r, hL + hR + hU + hD - 4.0 * c.r) * uSimOn;
+}
+
+void main() {
+  vec2 px = gl_FragCoord.xy;
+  vec2 p = vec2(px.x, uRes.y - px.y) / uScale;   // world units, y down
+  float t = uTime;
+
+  vec3 deep = uDeepC;
+  vec3 floorC = uFloorC;
+  vec3 light = uLightC;
+
+  /* Surface: gentle drift everywhere, plus whatever the simulated ripples are doing. */
+  vec2 sc;
+  vec4 rip = surface(p, sc);
+  float stir = sc.x, phase = sc.y;
+  rip.xy *= 0.9;
+  float focus = clamp(-rip.w * 20.0, -0.85, 0.9);
+  vec4 fld = texture(uField, p / uWorld);
+  vec2 refr = fld.rg * 0.75 - 0.375;
+  vec2 pf = p + refr * 24.0 + rip.xy * 70.0;
+
+  /* Whirlpool: twists the view of the floor and the light net into a spiral around its centre. */
+  float vs = uVortex.w, vR = max(uVortex.z, 1.0);
+  vec2 vTan = vec2(0.0);
+  if (abs(vs) > 0.001) {
+    vec2 vd = pf - uVortex.xy;
+    float vfall = exp(-length(vd) / vR);
+    float tw = vs * 2.6 * vfall;
+    float c = cos(tw), sn = sin(tw);
+    pf = uVortex.xy + mat2(c, sn, -sn, c) * vd;
+    vTan = vec2(-vd.y, vd.x) / max(length(vd), 1.0) * vs * vfall;   // swirl direction, for the grass
+  }
+
+  /* Depth: a few large, slow areas where the pond reads deeper. 0 = shallow, 1 = deep. */
+  float depth = smoothstep(0.30, 0.56, fld.b * 0.75);
+
+  /* Floor mottling read where the surface bends the view, so it wobbles with the water. */
+  float mott = texture(uField, pf / uWorld).a * 0.875;
+  float silt = fbm2(pf * 0.06 + 2.3) * 1.15;
+  vec3 col = mix(deep, floorC, smoothstep(0.24, 0.62, mott));
+  col *= 0.93 + 0.16 * silt;
+
+  /* Grass meadows: patches of short blades, mostly on the shallower floor. They sway with the
+     current and lean hard when a ripple or wake passes, then stand back up. */
+  float shallow = 1.0 - fld.b;
+  float meadow = smoothstep(0.68, 0.80, shallow * 0.55 + mott * 0.75);
+  if (meadow > 0.01) {
+    vec2 lean = refr * 0.9 + rip.xy * 22.0 + vTan * 1.4
+      + vec2(sin(t * 0.9 + p.y * 0.021), cos(t * 0.7 + p.x * 0.019)) * 0.12;
+    vec2 gr = grass(pf, lean, 0.7 / uScale);
+    vec3 bed = col * vec3(0.70, 0.86, 0.74);
+    vec3 blade = mix(vec3(0.10, 0.31, 0.22), vec3(0.32, 0.58, 0.36), gr.y);
+    blade *= clamp(uFloorC / vec3(0.311, 0.577, 0.611), 0.0, 1.3);   // grass dims and cools with the light
+    col = mix(col, bed, meadow * 0.75);
+    col = mix(col, blade, gr.x * meadow * 0.9);
+  }
+
+  /* The ripple bends the light net out of shape and brightens or dims it as crests and troughs pass. */
+  /* While the water is stirred the net jitters on top of the ripple bend; as it calms the jitter fades,
+     and the pattern is left in the new arrangement its phase has moved it to. */
+  vec2 jitter = vec2(0.0);
+  if (stir > 0.01) jitter = (vec2(vnoise(p * 0.025 + vec2(t * 1.7, 0.0)), vnoise(p * 0.025 + vec2(9.1, -t * 1.5))) - 0.5) * min(stir, 1.5) * 0.55;
+  vec2 lp = pf + (rip.xy * 26.0 + jitter) * 105.0;
+  vec2 cs = texture(uLight, (lp + uLightMargin) / (uWorld + 2.0 * uLightMargin)).rg;
+  float netAmt = clamp(cs.x * (1.0 + focus), 0.0, 1.0);
+  col += light * cs.y * 0.10 * uNetAmt;
+  col = mix(col, light, netAmt * 0.80 * uNetAmt * (1.0 - 0.45 * depth));
+
+  /* Ripple faces tilted toward the sun (top left) catch light, faces tilted away go a little darker. */
+  float facing = dot(rip.xy, vec2(-0.707, -0.707));
+  col += light * max(facing, 0.0) * 0.7;
+  col -= col * max(-facing, 0.0) * 0.5;
+
+  /* Shimmer: tiny sparks that flicker on moving ripples, strongest on faces turned to the sun. */
+  float slopeMag = length(rip.xy);
+  if (slopeMag > 0.015 && facing > -0.01) {
+    float tw = vnoise(p * 0.13 + vec2(t * 1.6, -t * 1.2)) * vnoise(p * 0.09 - vec2(t * 1.3, t * 1.8) + 7.1);
+    float shimmer = smoothstep(0.42, 0.70, tw * 1.6) * smoothstep(0.015, 0.06, slopeMag) * smoothstep(-0.01, 0.03, facing);
+    col += mix(vec3(1.0, 0.98, 0.93), uSunC, 0.4) * shimmer * 0.5 * uShimAmt;
+  }
+
+  /* Whirlpool surface: a darker dip in the middle, bright streaks sweeping round, and a lit lip
+     on the side of the funnel that faces the sun. */
+  if (abs(vs) > 0.001) {
+    vec2 d0 = p - uVortex.xy;
+    float r0 = length(d0), st = abs(vs), dir = sign(vs);
+    float core = exp(-pow(r0 / (0.32 * vR), 2.0));
+    col *= 1.0 - 0.38 * st * core;
+    float th = atan(d0.y, d0.x);
+    float arms = sin(3.0 * th + dir * (r0 / vR) * 7.0 - dir * t * (2.0 + 3.0 * st));
+    float streak = smoothstep(0.72, 1.0, arms) * exp(-r0 / vR) * (1.0 - 0.7 * core) * st;
+    col += light * streak * 0.35;
+    float lip = exp(-pow((r0 - 0.32 * vR) / (0.10 * vR), 2.0)) * max(0.0, dot(d0 / max(r0, 1.0), vec2(0.707, 0.707)));
+    col += light * lip * 0.28 * st;
+  }
+
+  /* Deeper water: darker and a touch cooler. */
+  col = mix(col, col * vec3(0.70, 0.76, 0.82), depth * 0.85);
+
+  /* Sun: a broad warm wash from the top left, warmer where light lines gather, and a few small glints on the lines. */
+  vec3 warm = uSunC;
+  vec2 sunP = uWorld * uSunPos;
+  float sunR = 0.38 * max(uWorld.x, uWorld.y);
+  float sun = exp(-dot(p - sunP, p - sunP) / (2.0 * sunR * sunR));
+  col += warm * sun * uSunAmt;
+  col = mix(col, col * warm * 1.12, smoothstep(0.7, 1.0, cs.x) * (0.05 + 0.20 * sun) * uNetAmt);
+  if (cs.x > 0.55 && uGlintAmt > 0.01) {
+    float gl1 = vnoise(p * 0.07 + vec2(t * 0.5, -t * 0.35));
+    float gl2 = vnoise(p * 0.10 + vec2(-t * 0.4, t * 0.3) + 5.3);
+    float glint = smoothstep(0.87, 1.0, gl1 * gl2 * 1.25) * smoothstep(0.55, 1.0, cs.x);
+    col += mix(warm, vec3(1.0), 0.6) * glint * (0.22 + 0.55 * sun) * uGlintAmt;
+  }
+
+  /* Moonlight: the moon's reflection lies on the water as a soft pool of light, and wherever the
+     surface moves inside it (ripples, wakes, rain) it breaks into small cold sparks. */
+  if (uMoon > 0.01) {
+    vec2 mp = uWorld * uSunPos;
+    float mr = 0.16 * max(uWorld.x, uWorld.y);
+    float pool = exp(-dot(p - mp, p - mp) / (2.0 * mr * mr));
+    float broken = 0.5 + 0.5 * cs.x;                                   // the light net still ripples the reflection
+    col += uSunC * pool * 0.16 * broken * uMoon;
+    float flick = 0.5 + 0.5 * sin(t * 2.3 + vnoise(p * 0.05) * 12.0);
+    float stirred = 0.45 + 0.55 * smoothstep(0.0, 0.04, length(rip.xy));
+    float spark = smoothstep(0.62, 1.0, cs.x) * flick * stirred;        // glitter rides the caustic lines
+    col += uSunC * spark * pool * 0.45 * uMoon;
+  }
+
+  /* Rain clouds: less contrast and a slightly grey cast. */
+  float lum = dot(col, vec3(0.30, 0.55, 0.15));
+  col = mix(col, vec3(lum) * vec3(0.94, 1.0, 1.03), 0.32 * uOvercast);
+
+  outColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+}`;
+
+  const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+  const t0 = performance.now();
+
+  let gl = null, vao = null, water = null, simProg = null, dropProg = null, fieldProg = null, sim = null, field = null;
+  let lightProg = null, lightT = null;
+  let fishProg = null, fishVao = null, fishBuf = null;
+  /* every fish's mesh goes into one buffer, uploaded once a frame; each fish draws its own slice */
+  let fishAll = null, turtleAll = null, fishUsed = 0, turtleUsed = 0;
+  const koi = [];
+  let raf = 0, running = false, onScreen = true, lastNow = 0, simAcc = 0;
+  let dpr = 1, scale = 1, unitPx = 1, worldW = 1000, worldH = 625, quality = 1;
+  const drops = [];                    // pending dents: [x, y, radius, strength]
+
+  /* ---------- Koi: movement ---------- */
+
+  const KOI_LEN = 80;          // big koi length, world units
+  const SMALL_LEN = 35;        // small fish length, world units
+  const SPINE = 10;            // most points along any spine (big koi); small fish use 6
+  const BEND = 0.42;           // max bend per joint (radians): a startled koi curls into a C, never folds
+  const TAU = Math.PI * 2;
+  const angDiff = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
+
+  /* Fin tint per variety, matching the bodyColour() order in the shader. */
+  const FIN_TINT = [[0.86, 0.26, 0.11], [0.25, 0.22, 0.22], [0.86, 0.26, 0.11], [0.96, 0.76, 0.26], [0.86, 0.88, 0.86], [0.95, 0.5, 0.16]];
+
+  function makeKoi(seed, x, y, heading, small, variety) {
+    const len = small ? SMALL_LEN : KOI_LEN, spine = small ? 6 : SPINE;
+    const seg = len / (spine - 1);
+    const nodes = new Float32Array(spine * 2);
+    for (let i = 0; i < spine; i++) {
+      nodes[i * 2] = x - Math.cos(heading) * seg * i;
+      nodes[i * 2 + 1] = y - Math.sin(heading) * seg * i;
+    }
+    return { seed, small, variety, len, spine, seg, nodes, a: heading, turn: 0, speed: small ? 40 : 26, phase: seed * 3.1,
+             meshLen: 0, off: 0, wakeT: Math.random() * 0.2,
+             cruise: small ? 36 + Math.random() * 14 : 24,
+             flee: 0, fleeA: 0, nerve: small ? 1.0 + Math.random() * 0.6 : 0.6 + Math.random() * 0.8,
+             calmUntil: 0, seen: 0, pending: [],
+             tease: null, teaseUntil: 0, nextTease: 8 + Math.random() * 30,
+             nextBurst: small ? 8 + Math.random() * 30 : 25 + Math.random() * 60,
+             annoy: 0, annoyX: 0, annoyY: 0, avoid: null, flick: 0, bumpUntil: 0,
+             intent: null, nextSocial: (small ? 10 : 25) + Math.random() * (small ? 30 : 60) };
+  }
+
+  /* 3 big koi swimming on their own, and 11 small ones in two loose schools. */
+  function makeFish() {
+    koi.length = 0;
+    const rnd = seeded(0.271828);
+    const bigs = [[0.30, 0.42, -0.4, 0], [0.66, 0.62, 2.6, 1], [0.52, 0.24, 1.2, 3]];
+    for (const [fx, fy, h, v] of bigs) koi.push(makeKoi(rnd() * 10, worldW * fx, worldH * fy, h, false, v));
+    const schools = [[0.20, 0.72, 0.3, 6], [0.78, 0.30, 3.4, 5]];
+    const smallKinds = [0, 2, 3, 4, 5, 5, 0, 3];
+    for (const [fx, fy, h, n] of schools) {
+      for (let i = 0; i < n; i++) {
+        koi.push(makeKoi(rnd() * 10, worldW * fx + (rnd() - 0.5) * 70, worldH * fy + (rnd() - 0.5) * 50,
+                         h + (rnd() - 0.5) * 0.5, true, smallKinds[Math.floor(rnd() * smallKinds.length)]));
+      }
+    }
+  }
+
+  /*
+   * Disturbances: every tap, drag or wake dent is noted here. A koi near one may notice it a beat
+   * later and get away from it: sometimes a lazy turn, sometimes a hard dart. Far away it ignores it.
+   * How jumpy each koi is (nerve), whether it reacts, how hard, and which way are all partly random.
+   */
+  const disturbances = [];
+  let disturbanceId = 0;
+  function noteDisturbance(x, y, strength, tap) {
+    disturbances.push({ id: ++disturbanceId, x, y, s: Math.min(1, Math.abs(strength) / 0.4), t: performance.now() / 1000, tap: !!tap });
+    if (disturbances.length > 120) disturbances.splice(0, disturbances.length - 120);
+  }
+
+  function senseKoi(k, now) {
+    const hx = k.nodes[0], hy = k.nodes[1];
+    for (const e of disturbances) {
+      if (e.id <= k.seen) continue;
+      k.seen = e.id;
+      if (now < k.calmUntil || now - e.t > 1) continue;
+      /* nearest point of the body, roughly: head or middle */
+      const mx = k.nodes[(k.spine >> 1) * 2], my = k.nodes[(k.spine >> 1) * 2 + 1];
+      const d = Math.min(Math.hypot(hx - e.x, hy - e.y), Math.hypot(mx - e.x, my - e.y));
+      const reach = (50 + 150 * e.s) * k.nerve;
+      if (d > reach) continue;
+      const near = 1 - d / reach;
+      /* taps close by wear its patience down, whether or not it bolts this time */
+      if (e.tap) { k.annoy += 0.38 * (0.4 + near); k.annoyX = e.x; k.annoyY = e.y; }
+      const chance = Math.pow(near, 1.4) * e.s * 1.5 + (d < k.len * 0.6 ? 0.6 : 0);
+      if (Math.random() > chance) continue;
+      const intensity = clamp(near * (0.35 + Math.random() * 0.9) * (0.5 + 0.5 * e.s) * k.nerve, 0.15, 1);
+      const away = Math.atan2(hy - e.y, hx - e.x) + (Math.random() - 0.5) * 1.3;
+      k.pending.push({ at: now + 0.04 + Math.random() * 0.22, intensity, away });
+      k.calmUntil = now + 0.35 + Math.random() * 0.8;
+    }
+    for (let i = k.pending.length - 1; i >= 0; i--) {
+      const r = k.pending[i];
+      if (now < r.at) continue;
+      if (r.intensity > k.flee) { k.flee = r.intensity; k.fleeA = r.away; }
+      k.pending.splice(i, 1);
+    }
+  }
+
+  /* Wander with slow, layered turns. Open water: a koi may drift out of frame, then it turns back in. */
+  /*
+   * Spontaneous bolts. Real fish sometimes shoot off for no reason you can see: a lone fish darts
+   * mostly forward, now and then doubles back. Every so often a whole school spooks at once from
+   * a spot near it, as if a shadow passed over, and scatters away from that spot.
+   */
+  let nextSpook = 20 + Math.random() * 30;
+  function spookSchool(time) {
+    if (time < nextSpook) return;
+    nextSpook = time + 25 + Math.random() * 40;
+    const smalls = koi.filter(f => f.small && f.flee < 0.1);
+    if (!smalls.length) return;
+    const c = smalls[Math.floor(Math.random() * smalls.length)];
+    const ang = Math.random() * TAU, off = 25 + Math.random() * 40;
+    const sx = c.nodes[0] + Math.cos(ang) * off, sy = c.nodes[1] + Math.sin(ang) * off;
+    for (const f of koi) {
+      if (!f.small) continue;
+      const d = Math.hypot(f.nodes[0] - sx, f.nodes[1] - sy);
+      if (d > 130) continue;
+      f.flee = Math.max(f.flee, (1 - d / 130) * (0.6 + Math.random() * 0.4));
+      f.fleeA = Math.atan2(f.nodes[1] - sy, f.nodes[0] - sx) + (Math.random() - 0.5) * 0.9;
+      f.tease = null;
+    }
+  }
+
+  /*
+   * Annoyance. Each fish has a patience meter. A cursor hanging around its head, taps near it, and
+   * being bumped by another fish all wear it down; it recovers slowly when left alone. When it runs
+   * out, the fish flicks its tail, swims off, and keeps away from that spot for a while.
+   */
+  const pointer = { x: 0, y: 0, t: -1 };
+  function annoyStep(k, dt, time) {
+    if (pointer.t > 0 && performance.now() / 1000 - pointer.t < 0.25) {
+      const d = Math.hypot(k.nodes[0] - pointer.x, k.nodes[1] - pointer.y), r = 60 + k.len * 0.4;
+      if (d < r) { k.annoy += dt * (0.12 + 0.5 * (1 - d / r)); k.annoyX = pointer.x; k.annoyY = pointer.y; }
+    }
+    k.annoy = Math.max(0, k.annoy - dt * 0.15);
+    k.flick *= Math.exp(-dt * 3);
+    if (k.annoy >= 1) {
+      k.annoy = 0;
+      k.flick = 1;
+      k.tease = null;
+      k.flee = Math.max(k.flee, 0.45 + Math.random() * 0.3);
+      k.fleeA = Math.atan2(k.nodes[1] - k.annoyY, k.nodes[0] - k.annoyX) + (Math.random() - 0.5) * 0.7;
+      k.avoid = { x: k.annoyX, y: k.annoyY, r: 150 + Math.random() * 80, until: time + 10 + Math.random() * 12 };
+    }
+  }
+
+  /*
+   * Fish business. Now and then a fish decides, for no visible reason, to deal with another fish:
+   *   pass: it picks one cruising ahead in roughly the same direction, speeds up, swings out to one
+   *         side, slips past and cuts back in. The one being passed sometimes flinches aside.
+   *   peck: it noses up to another fish's flank and nips it. The victim usually darts off; a big
+   *         koi nipped by a small fish mostly just twitches; now and then the victim turns and nips back.
+   * When, who, which side and how it ends are all left partly to chance.
+   */
+  function pickBusiness(k, time) {
+    if (time < k.nextSocial) return;
+    k.nextSocial = time + (k.small ? 15 + Math.random() * 35 : 30 + Math.random() * 70);
+    if (k.flee > 0.05 || k.tease || k.intent) return;
+    const hx = k.nodes[0], hy = k.nodes[1], fx = Math.cos(k.a), fy = Math.sin(k.a);
+    const ahead = [], near = [];
+    for (const o of koi) {
+      if (o === k || o.flee > 0.2) continue;
+      const dx = o.nodes[0] - hx, dy = o.nodes[1] - hy, d = Math.hypot(dx, dy);
+      if (d > 160 || d < 8) continue;
+      const along = (dx * fx + dy * fy) / d, same = Math.cos(angDiff(o.a, k.a));
+      if (along > 0.55 && same > 0.4 && d > 25) ahead.push(o);
+      /* small fish mostly bother fish their own size; big koi bother anyone */
+      if (d < 120 && (!k.small || o.small || Math.random() < 0.25)) near.push(o);
+    }
+    const pick = list => list[Math.floor(Math.random() * list.length)];
+    if (ahead.length && (Math.random() < 0.55 || !near.length)) {
+      k.intent = { kind: 'pass', target: pick(ahead), side: Math.random() < 0.5 ? -1 : 1, until: time + 5 + Math.random() * 2, flinched: false };
+    } else if (near.length) {
+      k.intent = { kind: 'peck', target: pick(near), side: Math.random() < 0.5 ? -1 : 1, until: time + 4.5 + Math.random() * 2, back: false };
+    }
+  }
+
+  /* Steering while busy with another fish. Returns the turn wanted, or null when the business is over. */
+  function doBusiness(k, time) {
+    const I = k.intent, T = I.target;
+    const hx = k.nodes[0], hy = k.nodes[1];
+    const tx = T.nodes[0], ty = T.nodes[1], tfx = Math.cos(T.a), tfy = Math.sin(T.a);
+    if (time > I.until || T.flee > 0.5) { k.intent = null; return null; }
+
+    if (I.kind === 'pass') {
+      const rx = hx - tx, ry = hy - ty;
+      const lead = rx * tfx + ry * tfy;                   // how far ahead of the other fish's head it is
+      if (lead > k.len * 0.45) {
+        /* past it: cut back in front a touch, then carry on */
+        k.intent = null;
+        k.turn += -I.side * (0.6 + Math.random() * 0.8);
+        return null;
+      }
+      /* aim beside and a bit ahead of it, on the chosen side */
+      const gap = T.len * 0.35 + k.len * 0.3 + 8;
+      const reach = Math.max(T.len * 0.5, k.len * 0.6) + 15;
+      const ax = tx + tfx * reach - tfy * gap * I.side, ay = ty + tfy * reach + tfx * gap * I.side;
+      if (!I.flinched && Math.hypot(rx, ry) < T.len * 0.6 + 12) {
+        I.flinched = true;
+        if (Math.random() < 0.35) {
+          T.flee = Math.max(T.flee, 0.18 + Math.random() * 0.2);
+          T.fleeA = T.a - I.side * (0.5 + Math.random() * 0.5);
+          T.flick = Math.max(T.flick, 0.4);
+        }
+      }
+      return clamp(angDiff(Math.atan2(ay - hy, ax - hx), k.a) * 2.4, -2.6, 2.6);
+    }
+
+    /* peck: go for a spot on its flank, a little behind the head */
+    const mid = Math.min(T.spine - 1, Math.round(T.spine * 0.4));
+    const nx = -tfy * I.side, ny = tfx * I.side, w = T.len * 0.1;
+    const px = T.nodes[mid * 2] + nx * w, py = T.nodes[mid * 2 + 1] + ny * w;
+    const d = Math.hypot(px - hx, py - hy);
+    if (d < 7 + k.len * 0.15) {
+      /* the nip */
+      k.flick = 1;
+      k.intent = null;
+      k.flee = 0.2 + Math.random() * 0.2;
+      k.fleeA = Math.atan2(hy - ty, hx - tx) + (Math.random() - 0.5) * 1.0;
+      const bigger = !T.small && k.small;
+      T.annoy += 0.35; T.annoyX = hx; T.annoyY = hy;
+      if (!T.intent && !I.back && Math.random() < (bigger ? 0.15 : 0.22)) {
+        /* turns round and nips back */
+        T.intent = { kind: 'peck', target: k, side: Math.random() < 0.5 ? -1 : 1, until: time + 2.5, back: true };
+        T.flick = Math.max(T.flick, 0.7);
+      } else if (bigger) {
+        T.flick = Math.max(T.flick, 0.5);
+        if (Math.random() < 0.3) { T.flee = Math.max(T.flee, 0.15); T.fleeA = Math.atan2(ty - hy, tx - hx); }
+      } else {
+        T.flee = Math.max(T.flee, 0.4 + Math.random() * 0.45);
+        T.fleeA = Math.atan2(ty - hy, tx - hx) + (Math.random() - 0.5) * 0.9;
+        T.flick = Math.max(T.flick, 0.8);
+      }
+      return null;
+    }
+    return clamp(angDiff(Math.atan2(py - hy, px - hx), k.a) * 2.8, -3, 3);
+  }
+
+  function burst(k, time) {
+    if (time < k.nextBurst) return;
+    k.nextBurst = time + (k.small ? 12 + Math.random() * 30 : 35 + Math.random() * 60);
+    if (k.flee > 0.1 || k.tease) return;
+    k.flee = k.small ? 0.45 + Math.random() * 0.45 : 0.3 + Math.random() * 0.4;
+    k.fleeA = k.a + (Math.random() < 0.8 ? (Math.random() - 0.5) * 1.6 : Math.PI + (Math.random() - 0.5) * 1.0);
+  }
+
+  function stepKoi(k, dt, time) {
+    senseKoi(k, performance.now() / 1000);
+    burst(k, time);
+    annoyStep(k, dt, time);
+    pickBusiness(k, time);
+    if (k.intent && k.flee > 0.3) k.intent = null;
+    const vf = vortexFlow(k.nodes[0], k.nodes[1]);
+    if (vf) {
+      const carry = k.small ? 0.8 : 0.4;
+      k.nodes[0] += vf[0] * carry * dt; k.nodes[1] += vf[1] * carry * dt;
+      if (k.small && vf[2] > 0.35 && k.flee < 0.2 && Math.random() < dt * 1.5) {
+        k.flee = 0.5 + Math.random() * 0.4;
+        k.fleeA = Math.atan2(k.nodes[1] - vortex.y, k.nodes[0] - vortex.x) + (Math.random() - 0.5) * 0.8;
+      }
+    }
+    let want = Math.sin(time * 0.23 + k.seed) * 0.32 + Math.sin(time * 0.09 + k.seed * 2.1) * 0.22;
+    const hx = k.nodes[0], hy = k.nodes[1], m = k.len * 0.5;
+    let ease = 1.5;
+    if (k.flee > 0.02) {
+      /* startled: whip round toward the escape heading, harder the more scared */
+      want = clamp(angDiff(k.fleeA, k.a) * (2 + 5 * k.flee), -4.5, 4.5);
+      ease = 3 + 9 * k.flee;
+    } else if (hx < -m || hx > worldW + m || hy < -m || hy > worldH + m) {
+      const home = Math.atan2(worldH * 0.5 - hy, worldW * 0.5 - hx);
+      want = clamp(angDiff(home, k.a) * 1.6, -1.1, 1.1);
+    } else if (k.intent && (() => { const w = doBusiness(k, time); if (w === null) return false; want = w; ease = 4; return true; })()) {
+      /* busy passing or pecking another fish (see doBusiness) */
+    } else if (k.tease) {
+      /* Daring: dart at a turtle's head, then bolt the moment it's close enough to touch. */
+      const T = k.tease, [thx, thy] = turtleHead(T);
+      const d = Math.hypot(thx - hx, thy - hy);
+      if (d < 14 + T.len * 0.15 || time > k.teaseUntil) {
+        if (d < 14 + T.len * 0.15) {
+          k.flee = 0.55 + Math.random() * 0.4;
+          k.fleeA = Math.atan2(hy - T.y, hx - T.x) + (Math.random() - 0.5) * 0.8;
+          turtleProvoked(T, hx, hy, time);
+        }
+        k.tease = null;
+        k.nextTease = time + 15 + Math.random() * 35;
+      } else {
+        want = clamp(angDiff(Math.atan2(thy - hy, thx - hx), k.a) * 2.6, -3, 3);
+        ease = 4;
+      }
+    } else {
+      /* Company: small fish drift with nearby small fish (stay close, swim the same way) and
+         everyone keeps a little room, giving the big koi a wider berth. */
+      let cx = 0, cy = 0, ax = 0, ay = 0, n = 0, sx = 0, sy = 0;
+      for (const o of koi) {
+        if (o === k) continue;
+        const dx = o.nodes[0] - hx, dy = o.nodes[1] - hy, d = Math.hypot(dx, dy);
+        if (k.small && o.small && d < 110) {
+          cx += dx; cy += dy; ax += Math.cos(o.a); ay += Math.sin(o.a); n++;
+          /* fright spreads through a school */
+          if (o.flee > k.flee + 0.25 && d < 75 && Math.random() < dt * 5) {
+            k.flee = o.flee * (0.6 + Math.random() * 0.3);
+            k.fleeA = o.fleeA + (Math.random() - 0.5) * 0.7;
+          }
+        }
+        /* a bump: one of the two snaps away, a bit more fed up than before */
+        const bump = k.small && o.small ? 9 : (k.small || o.small ? 16 : k.len * 0.3);
+        const busy = (k.intent && k.intent.target === o) || (o.intent && o.intent.target === k);
+        if (d < bump && !busy && time > k.bumpUntil && time > o.bumpUntil) {
+          const v = Math.random() < 0.5 ? k : o, other = v === k ? o : k;
+          v.flee = Math.max(v.flee, 0.3 + Math.random() * 0.25);
+          v.fleeA = Math.atan2(v.nodes[1] - other.nodes[1], v.nodes[0] - other.nodes[0]) + (Math.random() - 0.5) * 0.6;
+          v.flick = Math.max(v.flick, 0.6);
+          v.annoy += 0.3; v.annoyX = other.nodes[0]; v.annoyY = other.nodes[1];
+          k.bumpUntil = o.bumpUntil = time + 1.2 + Math.random();
+        }
+        const room = k.small ? (o.small ? 20 : o.len * 0.7) : (o.small ? 0 : k.len * 0.8);
+        if (d < room && d > 0.01) { const f = (room - d) / room; sx -= dx / d * f; sy -= dy / d * f; }
+      }
+      for (const T of turtles) {
+        const dx = T.x - hx, dy = T.y - hy, d = Math.hypot(dx, dy);
+        const room = T.len * (k.small ? 1.1 : 0.8);
+        if (d < room && d > 0.01) { const f = (room - d) / room; sx -= dx / d * f; sy -= dy / d * f; }
+        /* now and then a small fish dares itself to go and nip a turtle */
+        if (k.small && !k.tease && time > k.nextTease && d < 220 && k.flee < 0.05 && Math.random() < dt * 0.4) {
+          k.tease = T; k.teaseUntil = time + 3.5;
+        }
+      }
+      let tx = Math.cos(k.a + want * 0.6), ty = Math.sin(k.a + want * 0.6);
+      if (n) {
+        const cl = Math.hypot(cx, cy) || 1, al = Math.hypot(ax, ay) || 1;
+        tx += cx / cl * 0.35 + ax / al * 0.7; ty += cy / cl * 0.35 + ay / al * 0.7;
+      }
+      if (k.avoid && time < k.avoid.until) {
+        const dx = hx - k.avoid.x, dy = hy - k.avoid.y, d = Math.hypot(dx, dy);
+        if (d < k.avoid.r && d > 0.01) { const f = (k.avoid.r - d) / k.avoid.r * 1.6; sx += dx / d * f; sy += dy / d * f; }
+      } else k.avoid = null;
+      tx += sx * 1.8; ty += sy * 1.8;
+      if (n || sx || sy || k.avoid) want = clamp(angDiff(Math.atan2(ty, tx), k.a) * 1.8, -2.4, 2.4);
+    }
+    k.turn += (want - k.turn) * Math.min(1, dt * ease);
+    k.a += k.turn * dt;
+    const cruise = k.cruise * (1 + 0.33 * Math.sin(time * 0.17 + k.seed * 1.3));
+    const hurry = k.tease ? 1.7 : k.intent ? (k.intent.kind === 'pass' ? 1.9 : 1.6) : 1;
+    k.speed = cruise * (1 + 3.2 * k.flee) * hurry;
+    k.flee *= Math.exp(-dt * (0.9 + 0.6 * k.nerve));
+    k.phase += dt * (2.4 + k.speed * 0.05);
+
+    const n = k.nodes;
+    n[0] += Math.cos(k.a) * k.speed * dt;
+    n[1] += Math.sin(k.a) * k.speed * dt;
+    /* Each point follows the one ahead at a fixed distance, never bending past BEND. */
+    let bx = Math.cos(k.a), by = Math.sin(k.a);
+    for (let i = 1; i < k.spine; i++) {
+      const px = n[(i - 1) * 2], py = n[(i - 1) * 2 + 1];
+      let vx = px - n[i * 2], vy = py - n[i * 2 + 1];
+      const d = Math.hypot(vx, vy) || 1;
+      vx /= d; vy /= d;
+      const bend = Math.atan2(bx * vy - by * vx, bx * vx + by * vy);
+      if (Math.abs(bend) > BEND) {
+        const r = -Math.sign(bend) * (Math.abs(bend) - BEND), c = Math.cos(r), s = Math.sin(r);
+        const nx = vx * c - vy * s, ny = vx * s + vy * c; vx = nx; vy = ny;
+      }
+      n[i * 2] = px - vx * k.seg;
+      n[i * 2 + 1] = py - vy * k.seg;
+      bx = vx; by = vy;
+    }
+  }
+
+  /* ---------- Koi: mesh ---------- */
+
+  const RINGS = 30, TAIL_RINGS = 8;
+  const FLOATS = 5;
+  const meshBuf = new Float32Array((((RINGS - 1) + (TAIL_RINGS - 1)) * 6 + 12) * FLOATS);
+  let meshLen = 0;
+  function vtx(x, y, u, v, part) {
+    meshBuf[meshLen++] = x; meshBuf[meshLen++] = y; meshBuf[meshLen++] = u; meshBuf[meshLen++] = v; meshBuf[meshLen++] = part;
+  }
+  /* Two triangles between ring i and ring i+1 of a strip held as [x, y, nx, ny, w, u] per ring. */
+  function strip(rings, count, part) {
+    for (let i = 0; i < count - 1; i++) {
+      const A = rings[i], B = rings[i + 1];
+      const a0 = [A[0] - A[2] * A[4], A[1] - A[3] * A[4]], a1 = [A[0] + A[2] * A[4], A[1] + A[3] * A[4]];
+      const b0 = [B[0] - B[2] * B[4], B[1] - B[3] * B[4]], b1 = [B[0] + B[2] * B[4], B[1] + B[3] * B[4]];
+      vtx(a0[0], a0[1], A[5], -1, part); vtx(a1[0], a1[1], A[5], 1, part); vtx(b0[0], b0[1], B[5], -1, part);
+      vtx(a1[0], a1[1], A[5], 1, part); vtx(b1[0], b1[1], B[5], 1, part); vtx(b0[0], b0[1], B[5], -1, part);
+    }
+  }
+  /* Body width along its length: a rounded nose, widest a third of the way back, tapering to the tail. */
+  function bodyWidth(u) {
+    if (u < 0.3) { const k = (0.3 - u) / 0.3; return Math.sqrt(Math.max(0, 1 - k * k)); }
+    return 1 + (0.2 - 1) * Math.pow((u - 0.3) / 0.7, 1.4);
+  }
+
+  const swum = new Float32Array(SPINE * 2);
+  const rings = Array.from({ length: Math.max(RINGS, TAIL_RINGS) }, () => [0, 0, 0, 0, 0, 0]);
+
+  function buildKoi(k) {
+    meshLen = 0;
+    const n = k.nodes, L = k.len, SP = k.spine;
+    /* Swimming wave: each spine point sways sideways, more toward the tail, the wave running backward. */
+    for (let i = 0; i < SP; i++) {
+      const i0 = Math.max(0, i - 1), i1 = Math.min(SP - 1, i + 1);
+      let tx = n[i0 * 2] - n[i1 * 2], ty = n[i0 * 2 + 1] - n[i1 * 2 + 1];
+      const d = Math.hypot(tx, ty) || 1; tx /= d; ty /= d;
+      const s = i / (SP - 1);
+      const sway = L * 0.055 * (1 + 1.6 * k.flick) * Math.pow(s, 1.6) * Math.sin(k.phase * (1 + k.flick) - s * 6.75);
+      swum[i * 2] = n[i * 2] - ty * sway;
+      swum[i * 2 + 1] = n[i * 2 + 1] + tx * sway;
+    }
+    /* Smooth curve through the swayed points (Catmull-Rom), sampled into rings. */
+    const pt = (j) => { j = clamp(j, 0, SP - 1); return [swum[j * 2], swum[j * 2 + 1]]; };
+    const curve = (f) => {
+      const i = Math.min(SP - 2, Math.floor(f)), t = f - i;
+      const p0 = pt(i - 1), p1 = pt(i), p2 = pt(i + 1), p3 = pt(i + 2);
+      const t2 = t * t, t3 = t2 * t;
+      return [0, 1].map(c => 0.5 * (2 * p1[c] + (-p0[c] + p2[c]) * t + (2 * p0[c] - 5 * p1[c] + 4 * p2[c] - p3[c]) * t2 + (-p0[c] + 3 * p1[c] - 3 * p2[c] + p3[c]) * t3));
+    };
+    let endX = 0, endY = 0, endTx = 0, endTy = 0;
+    for (let r = 0; r < RINGS; r++) {
+      const u = r / (RINGS - 1), f = u * (SP - 1);
+      const c = curve(f), ahead = curve(Math.max(0, f - 0.05)), behind = curve(Math.min(SP - 1, f + 0.05));
+      let tx = ahead[0] - behind[0], ty = ahead[1] - behind[1];
+      const d = Math.hypot(tx, ty) || 1; tx /= d; ty /= d;
+      const R = rings[r];
+      R[0] = c[0]; R[1] = c[1]; R[2] = -ty; R[3] = tx; R[4] = L * 0.125 * Math.max(bodyWidth(u), 0.001); R[5] = u;
+      if (r === RINGS - 1) { endX = c[0]; endY = c[1]; endTx = tx; endTy = ty; }
+    }
+    const body = rings.slice(0, RINGS).map(r => r.slice());
+
+    /* Side fins, drawn first so their roots tuck under the body. */
+    const finRing = body[Math.round(0.22 * (RINGS - 1))];
+    const flap = Math.sin(k.phase * 0.5 + 1.2) * 0.18;
+    for (const side of [-1, 1]) {
+      const bx = finRing[0] + finRing[2] * finRing[4] * side * 0.8, by = finRing[1] + finRing[3] * finRing[4] * side * 0.8;
+      const back = Math.atan2(-endTy, -endTx), ang = Math.atan2(finRing[3] * side, finRing[2] * side);
+      const dirA = ang + angDiff(back, ang) * (0.55 + flap * side);
+      const dx = Math.cos(dirA), dy = Math.sin(dirA), px = -dy, py = dx;
+      const fl = L * 0.2, fw = L * 0.055;
+      const c0 = [bx - px * fw, by - py * fw], c1 = [bx + px * fw, by + py * fw];
+      const c2 = [bx + dx * fl - px * fw, by + dy * fl - py * fw], c3 = [bx + dx * fl + px * fw, by + dy * fl + py * fw];
+      vtx(c0[0], c0[1], 0, -1, 2); vtx(c1[0], c1[1], 0, 1, 2); vtx(c2[0], c2[1], 1, -1, 2);
+      vtx(c1[0], c1[1], 0, 1, 2); vtx(c3[0], c3[1], 1, 1, 2); vtx(c2[0], c2[1], 1, -1, 2);
+    }
+
+    /* Tail fan: continues from the tail root, lagging the body's swing and flaring wide. */
+    let ta = Math.atan2(-endTy, -endTx), x = endX, y = endY;
+    const lag = Math.sin(k.phase - 6.75 - 0.7) * 0.45;
+    const step = (L * 0.30) / (TAIL_RINGS - 1);
+    for (let r = 0; r < TAIL_RINGS; r++) {
+      const u = r / (TAIL_RINGS - 1);
+      if (r > 0) { ta += lag / (TAIL_RINGS - 1); x += Math.cos(ta) * step; y += Math.sin(ta) * step; }
+      const R = rings[r];
+      R[0] = x; R[1] = y; R[2] = Math.sin(ta); R[3] = -Math.cos(ta); R[4] = L * (0.018 + 0.15 * Math.pow(u, 0.75)); R[5] = u;
+    }
+    strip(rings, TAIL_RINGS, 1);
+
+    strip(body, RINGS, 0);
+  }
+
+  /* ---------- Tall plants ---------- */
+
+  /* Clusters of long ribbon leaves, mostly near the edges so the middle stays open water.
+     Each leaf leans with a slow current, ripples along its length, and gets pushed by taps
+     and wakes, springing back afterwards. */
+  const LEAF_RINGS = 10;
+  const plants = [];
+  let plantBuf = null, plantVao = null, plantMesh = new Float32Array(0), plantLen = 0;
+
+  function seeded(seed) {
+    let x = Math.floor(seed * 2147483647) || 1;
+    return () => { x ^= x << 13; x ^= x >>> 17; x ^= x << 5; return ((x >>> 0) % 100000) / 100000; };
+  }
+
+  function makePlants() {
+    plants.length = 0;
+    const rnd = seeded(0.6180339);
+    const count = clamp(Math.round((worldW + worldH) / 260), 5, 9);
+    const band = Math.min(worldW, worldH) * 0.14;
+    for (let c = 0; c < count; c++) {
+      /* spread round the rim: pick an edge, then a point along it inside the band */
+      const t = (c + rnd() * 0.6) / count, per = 2 * (worldW + worldH), d = t * per;
+      let x, y;
+      if (d < worldW) { x = d; y = rnd() * band; }
+      else if (d < worldW + worldH) { x = worldW - rnd() * band; y = d - worldW; }
+      else if (d < 2 * worldW + worldH) { x = worldW - (d - worldW - worldH); y = worldH - rnd() * band; }
+      else { x = rnd() * band; y = worldH - (d - 2 * worldW - worldH); }
+      const inward = Math.atan2(worldH * 0.5 - y, worldW * 0.5 - x);
+      const leaves = 6 + Math.floor(rnd() * 5);
+      if (Math.hypot(x - Math.min(worldW, worldH) * 0.20, y - Math.min(worldW, worldH) * 0.17) < 190) continue;
+      for (let i = 0; i < leaves; i++) {
+        plants.push({
+          x: x + (rnd() - 0.5) * 10, y: y + (rnd() - 0.5) * 10,
+          a: inward + (rnd() - 0.5) * 2.6, len: 55 + rnd() * 70, w: 4.5 + rnd() * 3.0,
+          phase: rnd() * TAU, ox: 0, oy: 0, vx: 0, vy: 0
+        });
+      }
+    }
+    plantMesh = new Float32Array(plants.length * (LEAF_RINGS - 1) * 6 * FLOATS);
+    if (plantBuf && gl) { gl.bindBuffer(gl.ARRAY_BUFFER, plantBuf); gl.bufferData(gl.ARRAY_BUFFER, plantMesh.byteLength, gl.DYNAMIC_DRAW); }
+  }
+
+  /* A tap or wake nearby shoves leaves away from it. */
+  function kickPlants(x, y, strength) {
+    const s = Math.abs(strength);
+    for (const l of plants) {
+      const mx = l.x + Math.cos(l.a) * l.len * 0.6, my = l.y + Math.sin(l.a) * l.len * 0.6;
+      const dx = mx - x, dy = my - y, d = Math.hypot(dx, dy);
+      if (d > 160 || d < 1e-3) continue;
+      const f = s * 90 * Math.exp(-d / 70);
+      l.vx += dx / d * f; l.vy += dy / d * f;
+    }
+  }
+
+  function stepPlants(dt) {
+    for (const l of plants) {
+      /* spring back to rest, with some drag so it settles rather than bounces */
+      l.vx += (-l.ox * 6 - l.vx * 2.2) * dt; l.vy += (-l.oy * 6 - l.vy * 2.2) * dt;
+      const vf = vortexFlow(l.x + Math.cos(l.a) * l.len * 0.6, l.y + Math.sin(l.a) * l.len * 0.6);
+      if (vf) { l.vx += vf[0] * dt * 3; l.vy += vf[1] * dt * 3; }
+      l.ox += l.vx * dt; l.oy += l.vy * dt;
+    }
+  }
+
+  function buildPlants(time) {
+    plantLen = 0;
+    const cur = 0.7 + 0.35 * Math.sin(time * 0.05), cx = Math.cos(cur), cy = Math.sin(cur);
+    for (const l of plants) {
+      let prevX = 0, prevY = 0, prevNx = 0, prevNy = 0, prevW = 0, prevU = 0;
+      for (let j = 0; j < LEAF_RINGS; j++) {
+        const s = j / (LEAF_RINGS - 1);
+        /* the leaf bends toward the current more toward its tip, and a slow wave runs along it */
+        const lean = 0.35 * s * Math.sin(time * 0.4 + l.phase) ;
+        const ang = l.a + lean;
+        const sway = Math.sin(time * 1.3 - s * 4.5 + l.phase) * l.len * 0.05 * s;
+        const bx = l.x + Math.cos(ang) * l.len * s + cx * l.len * 0.18 * s * s + l.ox * Math.pow(s, 1.4);
+        const by = l.y + Math.sin(ang) * l.len * s + cy * l.len * 0.18 * s * s + l.oy * Math.pow(s, 1.4);
+        const nx = -Math.sin(ang), ny = Math.cos(ang);
+        const x = bx + nx * sway, y = by + ny * sway;
+        const w = l.w * (0.45 + 0.55 * Math.sin(Math.PI * Math.min(1, 0.15 + s * 0.95))) * (1 - 0.3 * s);
+        if (j > 0) {
+          const a0x = prevX - prevNx * prevW, a0y = prevY - prevNy * prevW, a1x = prevX + prevNx * prevW, a1y = prevY + prevNy * prevW;
+          const b0x = x - nx * w, b0y = y - ny * w, b1x = x + nx * w, b1y = y + ny * w;
+          const put = (px, py, u, v) => { plantMesh[plantLen++] = px; plantMesh[plantLen++] = py; plantMesh[plantLen++] = u; plantMesh[plantLen++] = v; plantMesh[plantLen++] = 3; };
+          put(a0x, a0y, prevU, -1); put(a1x, a1y, prevU, 1); put(b0x, b0y, s, -1);
+          put(a1x, a1y, prevU, 1); put(b1x, b1y, s, 1); put(b0x, b0y, s, -1);
+        }
+        prevX = x; prevY = y; prevNx = nx; prevNy = ny; prevW = w; prevU = s;
+      }
+    }
+  }
+
+  /* ---------- Rock garden (top left) and water lilies (right) ---------- */
+
+  /* A small mesh layer: its own buffer, filled each frame. */
+  function makeLayer(maxVerts) {
+    return { data: new Float32Array(maxVerts * FLOATS), len: 0, vao: null, buf: null };
+  }
+  function layerGL(L) {
+    L.vao = gl.createVertexArray();
+    gl.bindVertexArray(L.vao);
+    L.buf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, L.buf);
+    gl.bufferData(gl.ARRAY_BUFFER, L.data.byteLength, gl.DYNAMIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, FLOATS * 4, 0);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 3, gl.FLOAT, false, FLOATS * 4, 8);
+  }
+  function quadTo(L, cx, cy, ang, hl, hw, part) {
+    /* centred quad: u 0 -> 1 along ang, v -1 -> 1 across */
+    const dx = Math.cos(ang) * hl, dy = Math.sin(ang) * hl, nx = -Math.sin(ang) * hw, ny = Math.cos(ang) * hw;
+    const d = L.data;
+    const put = (x, y, u, v) => { d[L.len++] = x; d[L.len++] = y; d[L.len++] = u; d[L.len++] = v; d[L.len++] = part; };
+    const ax = cx - dx, ay = cy - dy, bx = cx + dx, by = cy + dy;
+    put(ax - nx, ay - ny, 0, -1); put(ax + nx, ay + ny, 0, 1); put(bx - nx, by - ny, 1, -1);
+    put(ax + nx, ay + ny, 0, 1); put(bx + nx, by + ny, 1, 1); put(bx - nx, by - ny, 1, -1);
+  }
+  function drawLayer(L) {
+    if (!L.vao || !L.len) return;
+    gl.bindVertexArray(L.vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, L.buf);
+    if (!L.uploaded) gl.bufferSubData(gl.ARRAY_BUFFER, 0, L.data, 0, L.len);
+    L.uploaded = false;
+    gl.drawArrays(gl.TRIANGLES, 0, L.len / FLOATS);
+  }
+
+  /*
+   * Top left: a low mound of mossy stones with bushy red, orange and pink pond plants growing on and
+   * around it (the coral look, but plants that live in fresh water). Stems lean with the current
+   * and get pushed by taps, wakes and whirlpools, then spring back.
+   */
+  const garden = { x: 0, y: 0, stones: [], stems: [] };
+  const gardenLayer = makeLayer(12000);
+
+  function makeGarden() {
+    const rnd = seeded(0.3010299);
+    garden.x = Math.min(worldW, worldH) * 0.20; garden.y = Math.min(worldW, worldH) * 0.17;
+    garden.stones = []; garden.stems = [];
+    for (let i = 0; i < 10; i++) {
+      const a = rnd() * TAU, d = Math.pow(rnd(), 0.7) * 58;
+      garden.stones.push({ x: garden.x + Math.cos(a) * d * 1.3, y: garden.y + Math.sin(a) * d, r: 14 + rnd() * 18, sq: 0.7 + rnd() * 0.25, rot: rnd() * TAU, seed: rnd() * 10 });
+    }
+    const bushes = 7;
+    for (let b = 0; b < bushes; b++) {
+      const a = rnd() * TAU, d = 20 + rnd() * 70;
+      const bx = garden.x + Math.cos(a) * d * 1.4, by = garden.y + Math.sin(a) * d;
+      const tone = rnd();
+      const stems = 6 + Math.floor(rnd() * 5);
+      for (let i = 0; i < stems; i++) {
+        garden.stems.push({ x: bx, y: by, a: rnd() * TAU, len: 22 + rnd() * 34, tone: Math.min(0.999, Math.max(0, tone + (rnd() - 0.5) * 0.3)),
+                            leaf: 6 + rnd() * 4, phase: rnd() * TAU, ox: 0, oy: 0, vx: 0, vy: 0 });
+      }
+    }
+  }
+
+  function buildGarden(time) {
+    const L = gardenLayer; L.len = 0;
+    for (const st of garden.stones) quadTo(L, st.x, st.y, st.rot, st.r, st.r * st.sq, 8);
+    const cur = 0.7 + 0.35 * Math.sin(time * 0.05);
+    for (const s of garden.stems) {
+      const whorls = Math.max(3, Math.round(s.len / 6));
+      for (let w = 1; w <= whorls; w++) {
+        const t = w / whorls;
+        const sway = Math.sin(time * 1.1 + s.phase - t * 3) * 0.15 * t + 0.12 * t * Math.sin(cur - s.a);
+        const ang = s.a + sway;
+        const px = s.x + Math.cos(ang) * s.len * t + s.ox * t * t, py = s.y + Math.sin(ang) * s.len * t + s.oy * t * t;
+        const size = s.leaf * (0.6 + 0.5 * (1 - Math.abs(t - 0.55)));
+        const part = 9 + s.tone * 0.9;
+        for (const side of [-1, 1]) {
+          const la = ang + side * (1.15 - 0.45 * t) + (w % 2) * 0.5;
+          quadTo(L, px + Math.cos(la) * size * 0.5, py + Math.sin(la) * size * 0.5, la, size * 0.5, size * 0.17, part);
+        }
+      }
+    }
+  }
+
+  /*
+   * Right side: water lilies. Pads float on the surface, each held loosely in place by its stem,
+   * so they get nudged by taps and wakes, spin a little, swing in a whirlpool, then drift back.
+   * A few carry flowers. Fish can hide underneath.
+   */
+  const lilies = [];
+  const lilyLayer = makeLayer(1600);
+
+  function makeLilies() {
+    lilies.length = 0;
+    const rnd = seeded(0.7071067);
+    const cx = worldW - Math.min(worldW, worldH) * 0.16, cy = worldH * 0.52;
+    const count = 10 + Math.floor(rnd() * 4);
+    for (let i = 0; i < count; i++) {
+      const r = 16 + rnd() * 20;
+      const ax = Math.min(worldW - r * 0.6, cx + (rnd() - 0.35) * Math.min(worldW * 0.22, 240));
+      const ay = clamp(cy + (rnd() - 0.5) * worldH * 0.6, r * 0.6, worldH - r * 0.6);
+      lilies.push({ ax, ay, x: ax, y: ay, vx: 0, vy: 0, r, rot: rnd() * TAU, spin: 0,
+                    tone: rnd() < 0.1 ? 0.9 + rnd() * 0.09 : rnd() * 0.8, flower: rnd() < 0.28, seed: rnd() * 10 });
+    }
+  }
+
+  function kickDecor(x, y, strength) {
+    const s = Math.abs(strength);
+    for (const st of garden.stems) {
+      const mx = st.x + Math.cos(st.a) * st.len * 0.6, my = st.y + Math.sin(st.a) * st.len * 0.6;
+      const dx = mx - x, dy = my - y, d = Math.hypot(dx, dy);
+      if (d > 140 || d < 1e-3) continue;
+      const f = s * 70 * Math.exp(-d / 55);
+      st.vx += dx / d * f; st.vy += dy / d * f;
+    }
+    if (s < 0.2) return;                  // the soft cursor wake doesn't shove lily pads (taps are 0.4, drags about 0.3)
+    for (const p of lilies) {
+      const dx = p.x - x, dy = p.y - y, d = Math.hypot(dx, dy);
+      if (d > 150 || d < 1e-3) continue;
+      const f = s * 95 * Math.exp(-d / 60);
+      p.vx += dx / d * f; p.vy += dy / d * f;
+      p.spin += (Math.random() - 0.5) * f * 0.02;
+    }
+  }
+
+  function stepDecor(dt) {
+    for (const st of garden.stems) {
+      st.vx += (-st.ox * 5 - st.vx * 2.0) * dt; st.vy += (-st.oy * 5 - st.vy * 2.0) * dt;
+      const vf = vortexFlow(st.x + Math.cos(st.a) * st.len * 0.6, st.y + Math.sin(st.a) * st.len * 0.6);
+      if (vf) { st.vx += vf[0] * dt * 2.5; st.vy += vf[1] * dt * 2.5; }
+      st.ox += st.vx * dt; st.oy += st.vy * dt;
+    }
+    for (const p of lilies) {
+      /* Pads are passive: they only move when water pushes them, glide a little, slow to a stop
+         and stay there. Nothing pulls them back. They overlap freely, like real pads. */
+      p.vx -= p.vx * 1.8 * dt;
+      p.vy -= p.vy * 1.8 * dt;
+      /* the only limit: don't let a pad get pushed right out of the pond */
+      const m = p.r * 0.5;
+      if (p.x < -m) p.vx += 30 * dt; if (p.x > worldW + m) p.vx -= 30 * dt;
+      if (p.y < -m) p.vy += 30 * dt; if (p.y > worldH + m) p.vy -= 30 * dt;
+      const vf = vortexFlow(p.x, p.y);
+      if (vf) { p.vx += vf[0] * dt * 1.5; p.vy += vf[1] * dt * 1.5; p.spin += vf[2] * vortex.dir * dt * 0.8; }
+      p.x += p.vx * dt; p.y += p.vy * dt;
+      p.rot += p.spin * dt;
+      p.spin *= Math.exp(-dt * 1.2);
+    }
+  }
+
+  function buildLilies(time) {
+    const L = lilyLayer; L.len = 0;
+    for (const p of lilies) {
+      const bob = 1 + 0.015 * Math.sin(time * 0.9 + p.seed);
+      quadTo(L, p.x, p.y, p.rot, p.r * bob, p.r * bob, 10 + p.tone * 0.9);
+    }
+    for (const p of lilies) {
+      if (!p.flower) continue;
+      const fx = p.x - Math.cos(p.rot) * p.r * 0.15, fy = p.y - Math.sin(p.rot) * p.r * 0.15, fr = 7 + p.r * 0.18;
+      for (let i = 0; i < 9; i++) {
+        const a = p.rot + i * TAU / 9 + 0.1 * Math.sin(time * 0.5 + i);
+        quadTo(L, fx + Math.cos(a) * fr * 0.55, fy + Math.sin(a) * fr * 0.55, a, fr * 0.55, fr * 0.22, 11);
+      }
+      for (let i = 0; i < 7; i++) {
+        const a = p.rot + 0.35 + i * TAU / 7;
+        quadTo(L, fx + Math.cos(a) * fr * 0.34, fy + Math.sin(a) * fr * 0.34, a, fr * 0.36, fr * 0.17, 11);
+      }
+      quadTo(L, fx, fy, 0, fr * 0.24, fr * 0.24, 12);
+    }
+  }
+
+  /* ---------- Floating moss ---------- */
+
+  /*
+   * Duckweed-style floating moss. Real duckweed gathers into a few drifts where the water slows,
+   * with stragglers between them, so most of the surface stays clear. Each plant is 1 to 4 small
+   * fronds stuck together. The drifts creep along a slow, uneven current, so they stretch, shear
+   * and slowly change shape instead of sliding as fixed blobs. A tap or wake shoves fronds outward;
+   * they ease back toward their drift afterwards.
+   */
+  const MOSS_COVER = 0.03;
+  const moss = [], rafts = [];
+  let mossBuf = null, mossVao = null, mossMesh = new Float32Array(0), mossLen = 0;
+
+  function makeMoss() {
+    moss.length = 0; rafts.length = 0;
+    const rnd = seeded(0.4142135);
+    const frondArea = Math.PI * 2.9 * 2.9;
+    const total = Math.round(worldW * worldH * MOSS_COVER / frondArea);
+    const raftCount = clamp(Math.round(Math.sqrt(worldW * worldH) / 260), 3, 6);
+    for (let r = 0; r < raftCount; r++) {
+      /* each drift is a long, irregular streak lying roughly along the current */
+      rafts.push({ x: rnd() * worldW, y: rnd() * worldH, len: 70 + rnd() * 110, wid: 22 + rnd() * 28,
+                   ang: 0.7 + (rnd() - 0.5) * 1.2, ph: rnd() * TAU });
+    }
+    let made = 0;
+    while (made < total) {
+      const straggler = rnd() < 0.12;
+      const r = Math.floor(rnd() * raftCount), R = rafts[r];
+      let hx, hy;
+      if (straggler) {
+        hx = (rnd() - 0.5) * worldW; hy = (rnd() - 0.5) * worldH;
+      } else {
+        /* dense core, ragged edges */
+        const along = (rnd() + rnd() + rnd() - 1.5) / 1.5 * R.len, across = (rnd() + rnd() - 1) * R.wid * (1 - Math.abs(along) / R.len * 0.6);
+        const c = Math.cos(R.ang), sn = Math.sin(R.ang);
+        hx = along * c - across * sn; hy = along * sn + across * c;
+      }
+      /* a plant: 1 to 4 fronds budding off each other, same-ish tone */
+      const fronds = 1 + Math.floor(Math.pow(rnd(), 1.6) * 4);
+      const tone = Math.min(0.999, rnd() < 0.08 ? 0.86 + rnd() * 0.14 : rnd() * 0.85);
+      let px = 0, py = 0, ang = rnd() * TAU;
+      for (let i = 0; i < fronds && made < total; i++, made++) {
+        const size = (i === 0 ? 2.6 + rnd() * 1.8 : 1.6 + rnd() * 1.4);
+        moss.push({ r, hx: hx + px, hy: hy + py, x: R.x + hx + px, y: R.y + hy + py, vx: 0, vy: 0,
+                    size, rot: ang + rnd() * 0.8, squash: 0.72 + rnd() * 0.22,
+                    tone: Math.min(0.999, Math.max(0, tone + (rnd() - 0.5) * 0.12)), wob: rnd() * TAU });
+        ang += 1.6 + rnd() * 1.4;
+        px += Math.cos(ang) * size * 1.5; py += Math.sin(ang) * size * 1.5;
+      }
+    }
+    mossMesh = new Float32Array(moss.length * 6 * FLOATS);
+    if (mossBuf && gl) { gl.bindBuffer(gl.ARRAY_BUFFER, mossBuf); gl.bufferData(gl.ARRAY_BUFFER, Math.max(4, mossMesh.byteLength), gl.DYNAMIC_DRAW); }
+  }
+
+  const wrap = (d, size) => d - size * Math.round(d / size);
+
+  function kickMoss(x, y, strength) {
+    const s = Math.abs(strength);
+    for (const f of moss) {
+      const dx = wrap(f.x - x, worldW + 80), dy = wrap(f.y - y, worldH + 80), d = Math.hypot(dx, dy);
+      if (d > 120 || d < 1e-3) continue;
+      const push = s * 55 * Math.exp(-d / 38);
+      f.vx += dx / d * push; f.vy += dy / d * push;
+    }
+  }
+
+  /* A slow current that isn't the same everywhere: it bends and varies in strength across the pond,
+     so a drift gets stretched and sheared as it moves. */
+  function current(x, y, time) {
+    const base = 0.7 + 0.35 * Math.sin(time * 0.05);
+    const bend = 0.6 * Math.sin(y * 0.006 + time * 0.03) + 0.4 * Math.cos(x * 0.005 - time * 0.025);
+    const speed = 1.3 + 0.9 * Math.sin(x * 0.004 + y * 0.003 + time * 0.04);
+    return [Math.cos(base + bend) * speed, Math.sin(base + bend) * speed];
+  }
+
+  function stepMoss(dt, time) {
+    const W = worldW + 80, H = worldH + 80;
+    for (const r of rafts) {
+      const [cx, cy] = current(r.x, r.y, time);
+      r.x += cx * dt; r.y += cy * dt;
+      if (r.x > worldW + 40) r.x -= W; if (r.x < -40) r.x += W;
+      if (r.y > worldH + 40) r.y -= H; if (r.y < -40) r.y += H;
+    }
+    for (const f of moss) {
+      const r = rafts[f.r];
+      const [cx, cy] = current(f.x, f.y, time);
+      /* very weak pull back to its drift, so drifts hold together loosely and keep changing shape */
+      const dx = wrap(r.x + f.hx - f.x, W), dy = wrap(r.y + f.hy - f.y, H);
+      f.vx += (dx * 0.05 - f.vx * 1.4) * dt;
+      f.vy += (dy * 0.05 - f.vy * 1.4) * dt;
+      /* tiny independent bobbing so neighbours don't move in lockstep */
+      const bob = 0.25 * Math.sin(time * 0.7 + f.wob);
+      const vf = vortexFlow(f.x, f.y);
+      const swx = vf ? vf[0] : 0, swy = vf ? vf[1] : 0;
+      f.x += (f.vx + cx + bob + swx) * dt;
+      f.y += (f.vy + cy + 0.25 * Math.cos(time * 0.6 + f.wob) + swy) * dt;
+      f.rot += (0.04 * Math.sin(time * 0.3 + f.wob) + (f.vx - f.vy) * 0.003) * dt * 10;
+      if (f.x > worldW + 40) f.x -= W; if (f.x < -40) f.x += W;
+      if (f.y > worldH + 40) f.y -= H; if (f.y < -40) f.y += H;
+    }
+  }
+
+  function buildMoss() {
+    mossLen = 0;
+    for (const f of moss) {
+      const part = 4 + f.tone * 0.9;
+      const put = (x, y, u, v) => { mossMesh[mossLen++] = x; mossMesh[mossLen++] = y; mossMesh[mossLen++] = u; mossMesh[mossLen++] = v; mossMesh[mossLen++] = part; };
+      const c = Math.cos(f.rot), sn = Math.sin(f.rot), a = f.size, b = f.size * f.squash;
+      const ax = c * a, ay = sn * a, bx = -sn * b, by = c * b;
+      const x0 = f.x - ax - bx, y0 = f.y - ay - by, x1 = f.x + ax - bx, y1 = f.y + ay - by;
+      const x2 = f.x - ax + bx, y2 = f.y - ay + by, x3 = f.x + ax + bx, y3 = f.y + ay + by;
+      put(x0, y0, 0, -1); put(x1, y1, 1, -1); put(x2, y2, 0, 1);
+      put(x1, y1, 1, -1); put(x3, y3, 1, 1); put(x2, y2, 0, 1);
+    }
+  }
+
+  /* ---------- Turtles ---------- */
+
+  /*
+   * A pair of pond turtles (sliders). Each one switches between swimming in mid-water with big
+   * alternating flipper strokes and walking slowly along the floor (lower, darker, under the plant
+   * leaves). They drift loosely as a pair. A nearby tap makes one pull its head and legs in, then
+   * paddle off. Now and then a turtle picks on a fish: it chases and snaps, and the fish bolts.
+   * Small fish sometimes dare to dart at a turtle's head; the turtle then either ducks or snaps back.
+   */
+  const turtles = [];
+  let turtleBuf = null, turtleVao = null;
+  const turtleMesh = new Float32Array(2 * 7 * 6 * FLOATS);
+  let turtleLen = 0;
+
+  function makeTurtles() {
+    turtles.length = 0;
+    const rnd = seeded(0.5772156);
+    const x = worldW * (0.35 + rnd() * 0.3), y = worldH * (0.35 + rnd() * 0.3), a = rnd() * TAU;
+    for (let i = 0; i < 2; i++) {
+      turtles.push({
+        x: x + i * 60, y: y + i * 34, a: a + i * 0.4, turn: 0, speed: 10, len: i ? 36 : 42,
+        meshLen: 0, off: 0, wakeT: 0,
+        seed: rnd() * 10, stroke: rnd() * TAU, lead: i === 0,
+        mode: rnd() < 0.5 ? 'swim' : 'walk', modeUntil: 6 + rnd() * 10, deep: 0,
+        tuck: 0, snap: 0, flee: 0, fleeA: 0, calmUntil: 0, seen: 0,
+        chase: null, chaseUntil: 0, nextChase: 12 + rnd() * 20
+      });
+    }
+    for (const T of turtles) T.deep = T.mode === 'walk' ? 1 : 0;
+  }
+
+  function turtleHead(T) {
+    const reach = T.len * (0.5 + 0.12 * (1 - 0.85 * T.tuck) + 0.22 * T.snap);
+    return [T.x + Math.cos(T.a) * reach, T.y + Math.sin(T.a) * reach];
+  }
+
+  /* A fish nipped at it: duck, or snap back. */
+  function turtleProvoked(T, fx, fy, time) {
+    if (Math.random() < 0.5) T.tuck = 1;
+    else { T.snap = 1; T.a += clamp(angDiff(Math.atan2(fy - T.y, fx - T.x), T.a), -0.5, 0.5); }
+    T.chase = null;
+  }
+
+  function senseTurtle(T, now) {
+    for (const e of disturbances) {
+      if (e.id <= T.seen) continue;
+      T.seen = e.id;
+      if (now < T.calmUntil || now - e.t > 1) continue;
+      const d = Math.hypot(T.x - e.x, T.y - e.y), reach = 40 + 110 * e.s;
+      if (d > reach || Math.random() > (1 - d / reach) * 1.4) continue;
+      T.tuck = 1;
+      T.flee = Math.max(T.flee, 0.4 + Math.random() * 0.5);
+      T.fleeA = Math.atan2(T.y - e.y, T.x - e.x) + (Math.random() - 0.5) * 0.8;
+      T.chase = null;
+      T.calmUntil = now + 1 + Math.random();
+    }
+  }
+
+  function stepTurtle(T, dt, time) {
+    senseTurtle(T, performance.now() / 1000);
+
+    /* swim or walk for a while, then switch */
+    if (time > T.modeUntil) {
+      T.mode = T.mode === 'swim' ? 'walk' : 'swim';
+      T.modeUntil = time + (T.mode === 'swim' ? 8 + Math.random() * 14 : 10 + Math.random() * 16);
+    }
+    const walking = T.mode === 'walk';
+    T.deep += ((walking ? 1 : 0) - T.deep) * Math.min(1, dt * 0.5);
+
+    let want = Math.sin(time * 0.13 + T.seed) * 0.25 + Math.sin(time * 0.05 + T.seed * 1.7) * 0.2;
+    const m = T.len;
+    const mate = turtles.find(o => o !== T);
+
+    if (T.flee > 0.03) {
+      want = clamp(angDiff(T.fleeA, T.a) * 3, -2.2, 2.2);
+    } else if (T.x < -m || T.x > worldW + m || T.y < -m || T.y > worldH + m) {
+      want = clamp(angDiff(Math.atan2(worldH * 0.5 - T.y, worldW * 0.5 - T.x), T.a) * 1.4, -0.9, 0.9);
+    } else if (T.chase) {
+      /* picking on a fish: go for it, snap when close */
+      const F = T.chase, fx = F.nodes[0], fy = F.nodes[1];
+      const [hx, hy] = turtleHead(T);
+      const d = Math.hypot(fx - hx, fy - hy);
+      if (d < F.len * 0.6 + 8) {
+        T.snap = 1;
+        F.flee = 0.75 + Math.random() * 0.25;
+        F.fleeA = Math.atan2(fy - T.y, fx - T.x) + (Math.random() - 0.5) * 0.6;
+        T.chase = null;
+      } else if (time > T.chaseUntil || F.flee > 0.5) {
+        T.chase = null;
+      } else {
+        want = clamp(angDiff(Math.atan2(fy - T.y, fx - T.x), T.a) * 2.2, -1.8, 1.8);
+      }
+      if (!T.chase) T.nextChase = time + 14 + Math.random() * 26;
+    } else {
+      /* stay loosely near the other turtle */
+      if (mate) {
+        const dx = mate.x - T.x, dy = mate.y - T.y, d = Math.hypot(dx, dy);
+        if (d > 110) want += clamp(angDiff(Math.atan2(dy, dx), T.a) * 0.9, -0.6, 0.6);
+        else if (d < 40) want -= clamp(angDiff(Math.atan2(dy, dx), T.a) * 0.6, -0.5, 0.5);
+      }
+      /* sometimes pick a nearby fish to bother */
+      if (time > T.nextChase && T.tuck < 0.2) {
+        let best = null, bd = 170;
+        for (const F of koi) { const d = Math.hypot(F.nodes[0] - T.x, F.nodes[1] - T.y); if (d < bd && F.flee < 0.1) { bd = d; best = F; } }
+        if (best && Math.random() < dt * 0.6) { T.chase = best; T.chaseUntil = time + 3 + Math.random() * 2; }
+      }
+    }
+
+    T.turn += (want - T.turn) * Math.min(1, dt * (T.flee > 0.03 ? 4 : 1.2));
+    T.a += T.turn * dt;
+
+    /* swimming moves in strokes; walking is a slow plod */
+    const stroke = Math.max(0, Math.sin(T.stroke));
+    const base = walking ? 5 + 2 * stroke : 9 + 6 * stroke;
+    const hurry = 1 + 1.8 * T.flee + (T.chase ? 0.9 : 0);
+    T.speed = base * hurry * (1 - 0.7 * T.tuck * (T.flee > 0.03 ? 0.3 : 1));
+    T.stroke += dt * (walking ? 2.6 : 1.7) * hurry;
+    const tvf = vortexFlow(T.x, T.y);
+    if (tvf && T.deep < 0.5) { T.x += tvf[0] * 0.3 * dt; T.y += tvf[1] * 0.3 * dt; }
+    T.x += Math.cos(T.a) * T.speed * dt;
+    T.y += Math.sin(T.a) * T.speed * dt;
+
+    T.tuck *= Math.exp(-dt * 0.9);
+    T.snap *= Math.exp(-dt * 6);
+    T.flee *= Math.exp(-dt * 0.7);
+  }
+
+  function buildTurtle(T, time) {
+    const put = (x, y, u, v, part) => { turtleMesh[turtleLen++] = x; turtleMesh[turtleLen++] = y; turtleMesh[turtleLen++] = u; turtleMesh[turtleLen++] = v; turtleMesh[turtleLen++] = part; };
+    /* a quad starting at (px, py), pointing along ang: u 0 -> 1 from root to tip, v across */
+    const limb = (px, py, ang, len, hw, part) => {
+      const dx = Math.cos(ang), dy = Math.sin(ang), nx = -dy * hw, ny = dx * hw;
+      const ex = px + dx * len, ey = py + dy * len;
+      put(px - nx, py - ny, 0, -1, part); put(px + nx, py + ny, 0, 1, part); put(ex - nx, ey - ny, 1, -1, part);
+      put(px + nx, py + ny, 0, 1, part); put(ex + nx, ey + ny, 1, 1, part); put(ex - nx, ey - ny, 1, -1, part);
+    };
+    const L = T.len, a = T.a, dx = Math.cos(a), dy = Math.sin(a), nx = -dy, ny = dx;
+    const walking = T.deep > 0.5, tuckIn = 1 - 0.75 * T.tuck;
+
+    for (const side of [-1, 1]) {
+      /* front limbs: big alternating sweeps when swimming, short steps when walking */
+      const ph = T.stroke + (side > 0 ? 0 : Math.PI);
+      const sweep = walking ? 0.35 * Math.sin(ph) : 0.75 * Math.sin(ph);
+      const fx = T.x + dx * L * 0.22 + nx * L * 0.30 * side, fy = T.y + dy * L * 0.22 + ny * L * 0.30 * side;
+      limb(fx, fy, a + side * (1.05 - sweep * side * -1) , L * (walking ? 0.30 : 0.42) * tuckIn, L * (walking ? 0.08 : 0.11), 6);
+      /* back legs: paddle out behind, opposite phase to the front leg on the same side */
+      const rx = T.x - dx * L * 0.30 + nx * L * 0.26 * side, ry = T.y - dy * L * 0.30 + ny * L * 0.26 * side;
+      limb(rx, ry, a + side * (2.35 + 0.3 * Math.sin(ph + Math.PI)), L * 0.24 * tuckIn, L * 0.075, 6);
+    }
+    /* tail, then head (pushed out on a snap, pulled in when tucked), then the shell on top */
+    limb(T.x - dx * L * 0.45, T.y - dy * L * 0.45, a + Math.PI + Math.sin(T.stroke * 0.5) * 0.2, L * 0.16 * tuckIn, L * 0.04, 6);
+    const neck = L * (0.34 + 0.12 * (1 - 0.85 * T.tuck) + 0.2 * T.snap);
+    limb(T.x + dx * L * 0.30, T.y + dy * L * 0.30, a + Math.sin(time * 0.7 + T.seed) * 0.15, (neck - L * 0.30 + L * 0.2), L * 0.105, 7);
+    const hl = L * 0.5, hw = L * 0.41;
+    const fx = T.x + dx * hl, fy = T.y + dy * hl, bx = T.x - dx * hl, by = T.y - dy * hl;
+    put(fx - nx * hw, fy - ny * hw, 0, -1, 5); put(fx + nx * hw, fy + ny * hw, 0, 1, 5); put(bx - nx * hw, by - ny * hw, 1, -1, 5);
+    put(fx + nx * hw, fy + ny * hw, 0, 1, 5); put(bx + nx * hw, by + ny * hw, 1, 1, 5); put(bx - nx * hw, by - ny * hw, 1, -1, 5);
+  }
+
+  /* Draws the turtles that are (floor = true) or aren't down on the floor, from their built meshes. */
+  function drawTurtles(floor) {
+    if (!turtleVao) return;
+    gl.bindVertexArray(turtleVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, turtleBuf);
+    for (const T of turtles) {
+      if ((T.deep > 0.5) !== floor || !T.meshLen) continue;
+      gl.uniform1f(fishProg.u.uSeed, T.seed);
+      gl.uniform1f(fishProg.u.uDeep, T.deep * 0.6);
+      gl.drawArrays(gl.TRIANGLES, T.off / FLOATS, T.meshLen / FLOATS);
+    }
+    gl.uniform1f(fishProg.u.uDeep, 0);
+  }
+
+  /* ---------- Shadows and wakes ---------- */
+
+  /*
+   * Shadows: every animal, moss frond and lily pad casts a soft shadow on the floor, pushed away
+   * from the sun (top left) further the higher it sits in the water, and softer the further it falls.
+   * The shadow is the same mesh drawn four times, slightly spread, dark and see-through.
+   */
+  const SUN_DIR = [0.64, 0.77];        // the direction shadows fall, away from the sun (updated by the sky)
+  const WATER_DEPTH = 26;              // world units from the surface down to the floor
+  const TAP_SETS = { 4: [[-1, -1], [1, -1], [-1, 1], [1, 1]], 2: [[-0.8, 0.8], [0.8, -0.8]], 1: [[0, 0]] };
+
+  function shadowOf(height, strength, draw) {
+    const off = height * WATER_DEPTH * sky.now.shadowLen, blur = (1.2 + 4.5 * height) * (0.8 + 0.4 * sky.now.shadowLen);
+    strength *= sky.now.shadow;
+    if (strength < 0.004) return;
+    const taps = TAP_SETS[tier.taps];
+    /* fewer passes: each one a bit darker so the total stays the same */
+    gl.uniform1f(fishProg.u.uShadow, Math.min(1, strength * 4 / taps.length * (taps.length === 1 ? 0.6 : 0.85)));
+    for (const [jx, jy] of taps) {
+      gl.uniform2f(fishProg.u.uOffset, SUN_DIR[0] * off + jx * blur, SUN_DIR[1] * off + jy * blur);
+      draw();
+    }
+    gl.uniform2f(fishProg.u.uOffset, 0, 0);
+    gl.uniform1f(fishProg.u.uShadow, 0);
+  }
+
+  function drawShadows() {
+    /* turtles */
+    gl.bindVertexArray(turtleVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, turtleBuf);
+    for (const T of turtles) {
+      if (!T.meshLen) continue;
+      shadowOf(0.45 * (1 - T.deep) + 0.04, 0.11, () => gl.drawArrays(gl.TRIANGLES, T.off / FLOATS, T.meshLen / FLOATS));
+    }
+    /* fish: big koi swim a little deeper than the small ones */
+    gl.bindVertexArray(fishVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, fishBuf);
+    for (const k of koi) {
+      if (!k.meshLen) continue;
+      shadowOf(k.small ? 0.55 : 0.4, 0.10, () => gl.drawArrays(gl.TRIANGLES, k.off / FLOATS, k.meshLen / FLOATS));
+    }
+    /* floating moss and lily pads, right at the surface */
+    if (moss.length && mossVao && mossLen) {
+      gl.bindVertexArray(mossVao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, mossBuf);
+      shadowOf(1, 0.06, () => gl.drawArrays(gl.TRIANGLES, 0, mossLen / FLOATS));
+    }
+    if (lilyLayer.vao && lilyLayer.len) {
+      gl.bindVertexArray(lilyLayer.vao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, lilyLayer.buf);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, lilyLayer.data, 0, lilyLayer.len);
+      lilyLayer.uploaded = true;
+      shadowOf(1, 0.11, () => gl.drawArrays(gl.TRIANGLES, 0, lilyLayer.len / FLOATS));
+    }
+  }
+
+  /*
+   * Wakes: swimming animals press small, quick dents into the water surface behind their heads,
+   * so they trail faint ripples, bend the light net as they pass, and lean the grass. These go
+   * straight into the water and are not "disturbances", so fish don't spook at each other's wakes.
+   */
+  function wakes(dt) {
+    if (!sim) return;
+    for (const k of koi) {
+      k.wakeT -= dt;
+      if (k.wakeT > 0 || drops.length > 56) continue;
+      k.wakeT = 0.10 + Math.random() * 0.06;
+      const pace = Math.min(1, k.speed / 90);
+      drops.push(k.nodes[0] + SIM_MARGIN, k.nodes[1] + SIM_MARGIN, k.small ? 6 : 10, -(0.008 + 0.03 * pace) * (k.small ? 0.6 : 1.4));
+      if (k.flee > 0.35) kickMoss(k.nodes[0], k.nodes[1], 0.05 * k.flee);
+    }
+    for (const T of turtles) {
+      T.wakeT -= dt;
+      if (T.wakeT > 0 || T.deep > 0.5 || drops.length > 56) continue;
+      T.wakeT = 0.16;
+      const hx = T.x + Math.cos(T.a) * T.len * 0.4, hy = T.y + Math.sin(T.a) * T.len * 0.4;
+      drops.push(hx + SIM_MARGIN, hy + SIM_MARGIN, 12, -0.02 * Math.min(1, T.speed / 20));
+    }
+  }
+
+  /* ---------- GL setup ---------- */
+
+  function compile(type, src, name) {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, src);
+    gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+      console.error(`[pond] ${name} shader error:`, gl.getShaderInfoLog(s));
+      gl.deleteShader(s);
+      return null;
+    }
+    return s;
+  }
+
+  function program(fragSrc, name, uniforms, vertSrc) {
+    const vs = compile(gl.VERTEX_SHADER, vertSrc || VERT, name + ' vertex'), fs = compile(gl.FRAGMENT_SHADER, fragSrc, name);
+    if (!vs || !fs) return null;
+    const p = gl.createProgram();
+    gl.attachShader(p, vs); gl.attachShader(p, fs); gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) { console.error(`[pond] ${name} link error:`, gl.getProgramInfoLog(p)); return null; }
+    const u = {};
+    for (const n of uniforms) u[n] = gl.getUniformLocation(p, n);
+    return { p, u };
+  }
+
+  function makeTarget(w, h) {
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, w, h, 0, gl.RGBA, gl.HALF_FLOAT, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    const fb = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    if (ok) { gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    if (!ok) { gl.deleteFramebuffer(fb); gl.deleteTexture(tex); return null; }
+    return { tex, fb };
+  }
+
+  function initLight() {
+    if (lightT) { gl.deleteFramebuffer(lightT.fb); gl.deleteTexture(lightT.tex); lightT = null; }
+    const k = scale * tier.light;
+    const w = Math.max(8, Math.ceil((worldW + 2 * LIGHT_MARGIN) * k)), h = Math.max(8, Math.ceil((worldH + 2 * LIGHT_MARGIN) * k));
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.MIRRORED_REPEAT);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.MIRRORED_REPEAT);
+    const fb = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    lightT = { tex, fb, w, h };
+  }
+
+  function initField() {
+    if (field) { gl.deleteFramebuffer(field.fb); gl.deleteTexture(field.tex); field = null; }
+    const w = Math.max(4, Math.ceil(canvas.width / FIELD_DIV)), h = Math.max(4, Math.ceil(canvas.height / FIELD_DIV));
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    const fb = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    field = { tex, fb, w, h };
+  }
+
+  function freeSim() {
+    if (!sim || !gl) { sim = null; return; }
+    for (const t of [sim.a, sim.b]) { gl.deleteFramebuffer(t.fb); gl.deleteTexture(t.tex); }
+    sim = null;
+  }
+
+  /* The grid matches the pond's shape. Without float render targets the pond still runs, just without ripples. */
+  function initSim() {
+    freeSim();
+    if (!simProg || !dropProg || !gl.hasFloatTargets) return;
+    const sw = worldW + SIM_MARGIN * 2, sh = worldH + SIM_MARGIN * 2;
+    const cell = Math.max(tier.cell, Math.max(sw, sh) / SIM_MAX);
+    const w = Math.max(8, Math.round(sw / cell)), h = Math.max(8, Math.round(sh / cell));
+    const a = makeTarget(w, h), b = a && makeTarget(w, h);
+    if (!a || !b) { if (a) { gl.deleteFramebuffer(a.fb); gl.deleteTexture(a.tex); } console.warn('[pond] float targets unsupported, ripples off'); return; }
+    sim = { a, b, w, h, sw, sh, sponge: SIM_MARGIN / cell };
+  }
+
+  function init() {
+    gl = canvas.getContext('webgl2', { antialias: false, alpha: false, depth: false, stencil: false, premultipliedAlpha: false, powerPreference: 'high-performance' });
+    if (!gl) { pond.classList.add('no-gl'); console.warn('[pond] WebGL2 unavailable, showing static fallback'); return false; }
+    gl.hasFloatTargets = !!(gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float'));
+    if (!pond.dataset.quality) { tierStart = detectTier(); tierIdx = tierStart; tier = TIERS[tierIdx]; pond.dataset.quality = tier.name; }
+
+    water = program(FRAG, 'water', ['uRes', 'uScale', 'uTime', 'uWorld', 'uSim', 'uSimTexel', 'uSimOn', 'uSimWorld', 'uSimMargin', 'uField', 'uVortex', 'uLight', 'uLightMargin', 'uGrass',
+      'uDeepC', 'uFloorC', 'uLightC', 'uSunC', 'uSunPos', 'uSunAmt', 'uNetAmt', 'uGlintAmt', 'uShimAmt', 'uMoon', 'uOvercast']);
+    if (!water) { pond.classList.add('no-gl'); return false; }
+    simProg = program(SIM_FRAG, 'sim', ['uPrev', 'uTexel', 'uDamp', 'uSponge']);
+    dropProg = program(DROP_FRAG, 'drop', ['uPrev', 'uTexel', 'uWorld', 'uDrops', 'uCount']);
+    fieldProg = program(FIELD_FRAG, 'field', ['uFieldRes', 'uWorld', 'uTime']);
+    lightProg = program(LIGHT_FRAG, 'light', ['uLightRes', 'uWorld', 'uMargin', 'uTime', 'uField', 'uSim', 'uSimWorld', 'uSimMargin', 'uSimOn']);
+    if (!lightProg) { pond.classList.add('no-gl'); return false; }
+    if (!fieldProg) { pond.classList.add('no-gl'); return false; }
+    fishAll = new Float32Array(meshBuf.length * 16);
+    turtleAll = new Float32Array(turtleMesh.length * 2);
+    fishProg = program(FISH_FRAG, 'koi', ['uWorld', 'uSeed', 'uVariety', 'uFin', 'uDeep', 'uShadow', 'uOffset', 'uTime', 'uField', 'uLight', 'uLightMargin',
+      'uWaterC', 'uSunC', 'uSunPos', 'uSunAmt', 'uNetAmt', 'uTint', 'uExposure', 'uDesat'], FISH_VERT);
+    if (fishProg) {
+      fishVao = gl.createVertexArray();
+      gl.bindVertexArray(fishVao);
+      fishBuf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, fishBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, fishAll.byteLength, gl.DYNAMIC_DRAW);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, FLOATS * 4, 0);
+      gl.enableVertexAttribArray(1);
+      gl.vertexAttribPointer(1, 3, gl.FLOAT, false, FLOATS * 4, 8);
+
+      plantVao = gl.createVertexArray();
+      gl.bindVertexArray(plantVao);
+      plantBuf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, plantBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, Math.max(4, plantMesh.byteLength), gl.DYNAMIC_DRAW);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, FLOATS * 4, 0);
+      gl.enableVertexAttribArray(1);
+      gl.vertexAttribPointer(1, 3, gl.FLOAT, false, FLOATS * 4, 8);
+
+      layerGL(gardenLayer);
+      layerGL(lilyLayer);
+
+      turtleVao = gl.createVertexArray();
+      gl.bindVertexArray(turtleVao);
+      turtleBuf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, turtleBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, turtleAll.byteLength, gl.DYNAMIC_DRAW);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, FLOATS * 4, 0);
+      gl.enableVertexAttribArray(1);
+      gl.vertexAttribPointer(1, 3, gl.FLOAT, false, FLOATS * 4, 8);
+
+      mossVao = gl.createVertexArray();
+      gl.bindVertexArray(mossVao);
+      mossBuf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, mossBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, Math.max(4, mossMesh.byteLength), gl.DYNAMIC_DRAW);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, FLOATS * 4, 0);
+      gl.enableVertexAttribArray(1);
+      gl.vertexAttribPointer(1, 3, gl.FLOAT, false, FLOATS * 4, 8);
+    }
+
+    vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
+    const buf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+
+    pond.classList.remove('no-gl');
+    sim = null;
+    resize(true);
+    if (!koi.length) makeFish();
+    makePlants();
+    makeMoss();
+    if (!turtles.length) makeTurtles();
+    makeGarden();
+    makeLilies();
+    return true;
+  }
+
+  /* ---------- Size ---------- */
+
+  function resize(force) {
+    if (!gl) return;
+    const r = pond.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) return;
+    const budget = Math.sqrt(tier.pixels / (r.width * r.height));
+    dpr = Math.max(0.5, Math.min(window.devicePixelRatio || 1, tier.dpr, budget) * quality);
+    const w = Math.round(r.width * dpr), h = Math.round(r.height * dpr);
+    if (canvas.width !== w || canvas.height !== h || !field) { canvas.width = w; canvas.height = h; initField(); }
+    const unit = clamp(Math.sqrt(r.width * r.height) / WORLD_REF, UNIT_MIN, UNIT_MAX);
+    scale = unit * dpr;
+    unitPx = unit;
+    const nw = r.width / unit, nh = r.height / unit;
+    const worldChanged = Math.abs(nw - worldW) > 0.5 || Math.abs(nh - worldH) > 0.5;
+    if (worldChanged && worldW > 0 && worldH > 0) {
+      const sx = nw / worldW, sy = nh / worldH;
+      for (const k of koi) for (let i = 0; i < k.spine; i++) { k.nodes[i * 2] *= sx; k.nodes[i * 2 + 1] *= sy; }
+      for (const T of turtles) { T.x *= sx; T.y *= sy; }
+    }
+    worldW = nw; worldH = nh;
+    if (worldChanged && force !== true) { makePlants(); makeMoss(); makeGarden(); makeLilies(); }
+    if (force === true || worldChanged || !sim) initSim();
+    const lw = Math.max(8, Math.ceil((worldW + 2 * LIGHT_MARGIN) * scale * tier.light));
+    if (!lightT || lightT.w !== lw) initLight();
+  }
+
+  /* Pick a starting tier from what the device says about itself. */
+  function detectTier() {
+    const forced = (/[?&]pond=(high|mid|low|lowest)/.exec(location.search) || [])[1];
+    if (forced) return TIERS.findIndex(t => t.name === forced);
+    let idx = 0;
+    const mobile = (navigator.userAgentData && navigator.userAgentData.mobile) || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent)
+      || (window.matchMedia && matchMedia('(pointer: coarse)').matches);
+    if (mobile) idx = 1;
+    if ((navigator.hardwareConcurrency || 8) <= 4 || (navigator.deviceMemory || 8) <= 2) idx = Math.max(idx, mobile ? 2 : 1);
+    try {
+      const ext = gl.getExtension('WEBGL_debug_renderer_info');
+      const r = ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+      if (/SwiftShader|llvmpipe|Software|Basic Render/i.test(r)) idx = 3;
+      else if (/Mali-[4T]|Mali-G(31|51|52|57|68)\b|Adreno \(TM\) [3-5]\d\d|Adreno [3-5]\d\d|PowerVR|Intel.*HD Graphics ?[2-5]?\d{0,3}\b|Intel.*UHD Graphics 6\d\d/i.test(r)) idx = Math.max(idx, 2);
+    } catch (_) { /* renderer info is optional */ }
+    return idx;
+  }
+
+  function setTier(i) {
+    tierIdx = clamp(i, 0, TIERS.length - 1);
+    tier = TIERS[tierIdx];
+    pond.dataset.quality = tier.name;
+    if (gl) { initSim(); resize(true); initLight(); }
+  }
+
+  /* ---------- Water surface ---------- */
+
+  function addDrop(x, y, radius, strength, tap) {
+    kickPlants(x, y, strength);
+    kickMoss(x, y, strength);
+    kickDecor(x, y, strength);
+    noteDisturbance(x, y, strength, tap);
+    if (drops.length < 64) drops.push(x + SIM_MARGIN, y + SIM_MARGIN, radius, strength);
+  }
+
+  function pass(prog, setUniforms) {
+    gl.bindVertexArray(vao);
+    gl.useProgram(prog.p);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, sim.b.fb);
+    gl.viewport(0, 0, sim.w, sim.h);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, sim.a.tex);
+    gl.uniform1i(prog.u.uPrev, 0);
+    gl.uniform2f(prog.u.uTexel, 1 / sim.w, 1 / sim.h);
+    setUniforms(prog.u);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    const t = sim.a; sim.a = sim.b; sim.b = t;
+  }
+
+  const dropBuf = new Float32Array(MAX_DROPS * 4);
+  function flushDrops() {
+    while (drops.length) {
+      const n = Math.min(MAX_DROPS, drops.length / 4);
+      dropBuf.fill(0);
+      dropBuf.set(drops.splice(0, n * 4));
+      pass(dropProg, u => { gl.uniform2f(u.uWorld, sim.sw, sim.sh); gl.uniform4fv(u.uDrops, dropBuf); gl.uniform1i(u.uCount, n); });
+    }
+  }
+
+  function stepSim(dt) {
+    if (!sim) { drops.length = 0; return; }
+    flushDrops();
+    simAcc = Math.min(simAcc + dt, SIM_STEP * 4);
+    while (simAcc >= SIM_STEP) {
+      pass(simProg, u => { gl.uniform1f(u.uDamp, SIM_DAMP); gl.uniform1f(u.uSponge, sim.sponge); });
+      simAcc -= SIM_STEP;
+    }
+  }
+
+  /* ---------- Frame ---------- */
+
+  /* Adaptive resolution: if frames run slow for a second, render smaller; if fast, creep back up. */
+  let frameAvg = 16, adaptAt = 0;
+  let slowFor = 0, fastFor = 0;
+  function adapt(dt, now) {
+    frameAvg += (dt * 1000 - frameAvg) * 0.1;
+    if (now < adaptAt) return;
+    adaptAt = now + 1000;
+    const budget = 1000 / tier.fps;
+    const slow = frameAvg > budget * 1.35, fast = frameAvg < budget * 0.8;
+    slowFor = slow ? slowFor + 1 : 0;
+    fastFor = fast ? fastFor + 1 : 0;
+    /* First trade resolution, then, if it's still slow for 2 s at the lowest resolution, drop a tier. */
+    if (slow && quality > QUALITY_MIN) { quality = Math.max(QUALITY_MIN, quality * 0.85); resize(); }
+    else if (slowFor >= 2 && tierIdx < TIERS.length - 1) { quality = 1; slowFor = 0; setTier(tierIdx + 1); }
+    else if (fast && quality < 1) { quality = Math.min(1, quality * 1.1); resize(); }
+    else if (fastFor >= 8 && tierIdx > tierStart) { fastFor = 0; setTier(tierIdx - 1); }
+  }
+
+  function frame(now) {
+    if (!running) return;
+    raf = requestAnimationFrame(frame);
+    if (!gl || !water || !field || !lightT) return;
+    if (lastNow && now - lastNow < 1000 / Math.min(FPS_CAP, tier.fps) - 2) return;   // skip frames on 120 Hz screens (and at 30 fps on the lowest tier)
+    const dt = lastNow ? Math.min((now - lastNow) / 1000, 0.1) : SIM_STEP;
+    lastNow = now;
+    adapt(dt, now);
+    stepSky(dt);
+    stepVortex(dt);
+    stepSim(dt);
+    const time = (now - t0) / 1000;
+
+    gl.bindVertexArray(vao);
+    gl.useProgram(fieldProg.p);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, field.fb);
+    gl.viewport(0, 0, field.w, field.h);
+    gl.uniform2f(fieldProg.u.uFieldRes, field.w, field.h);
+    gl.uniform2f(fieldProg.u.uWorld, worldW, worldH);
+    gl.uniform1f(fieldProg.u.uTime, time);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    gl.useProgram(lightProg.p);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, lightT.fb);
+    gl.viewport(0, 0, lightT.w, lightT.h);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, sim ? sim.a.tex : null);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, field.tex);
+    const lu = lightProg.u;
+    gl.uniform1i(lu.uSim, 0); gl.uniform1i(lu.uField, 1);
+    gl.uniform2f(lu.uLightRes, lightT.w, lightT.h);
+    gl.uniform2f(lu.uWorld, worldW, worldH);
+    gl.uniform1f(lu.uMargin, LIGHT_MARGIN);
+    gl.uniform1f(lu.uTime, time);
+    gl.uniform2f(lu.uSimWorld, sim ? sim.sw : 1, sim ? sim.sh : 1);
+    gl.uniform1f(lu.uSimMargin, SIM_MARGIN);
+    gl.uniform1f(lu.uSimOn, sim ? 1 : 0);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    gl.useProgram(water.p);
+    const u = water.u;
+    gl.uniform2f(u.uRes, canvas.width, canvas.height);
+    gl.uniform1f(u.uScale, scale);
+    gl.uniform1f(u.uTime, time);
+    gl.uniform2f(u.uWorld, worldW, worldH);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, sim ? sim.a.tex : null);
+    gl.uniform1i(u.uSim, 0);
+    gl.uniform2f(u.uSimTexel, sim ? 1 / sim.w : 0, sim ? 1 / sim.h : 0);
+    gl.uniform1f(u.uSimOn, sim ? 1 : 0);
+    gl.uniform2f(u.uSimWorld, sim ? sim.sw : 1, sim ? sim.sh : 1);
+    gl.uniform1f(u.uSimMargin, SIM_MARGIN);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, field.tex);
+    gl.uniform1i(u.uField, 1);
+    gl.uniform4f(u.uVortex, vortex.x, vortex.y, vortex.R, vortex.s * vortex.dir);
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, lightT.tex);
+    gl.uniform1i(u.uLight, 2);
+    gl.uniform1f(u.uLightMargin, LIGHT_MARGIN);
+    gl.uniform1f(u.uGrass, tier.grass);
+    const S = sky.now;
+    gl.uniform3fv(u.uDeepC, S.deep); gl.uniform3fv(u.uFloorC, S.floor); gl.uniform3fv(u.uLightC, S.light);
+    gl.uniform3fv(u.uSunC, S.sunC); gl.uniform2fv(u.uSunPos, S.sunPos);
+    gl.uniform1f(u.uSunAmt, S.sunAmt); gl.uniform1f(u.uNetAmt, S.net); gl.uniform1f(u.uGlintAmt, S.glint);
+    gl.uniform1f(u.uShimAmt, S.shimmer); gl.uniform1f(u.uMoon, S.moon); gl.uniform1f(u.uOvercast, S.overcast);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    if (fishProg && koi.length) {
+      /* Move and build everything first, so shadows can go down before the things casting them. */
+      turtleUsed = 0;
+      for (const T of turtles) {
+        stepTurtle(T, dt, time);
+        turtleLen = 0;
+        buildTurtle(T, time);
+        T.off = turtleUsed; T.meshLen = turtleLen;
+        turtleAll.set(turtleMesh.subarray(0, turtleLen), turtleUsed);
+        turtleUsed += turtleLen;
+      }
+      stepDecor(dt);
+      buildGarden(time);
+      if (plants.length) { stepPlants(dt); buildPlants(time); }
+      spookSchool(time);
+      fishUsed = 0;
+      for (const k of koi) {
+        stepKoi(k, dt, time);
+        buildKoi(k);
+        k.off = fishUsed; k.meshLen = meshLen;
+        fishAll.set(meshBuf.subarray(0, meshLen), fishUsed);
+        fishUsed += meshLen;
+      }
+      if (moss.length) { stepMoss(dt, time); buildMoss(); }
+      buildLilies(time);
+      wakes(dt);
+
+      gl.useProgram(fishProg.p);
+      gl.uniform2f(fishProg.u.uWorld, worldW, worldH);
+      gl.uniform1f(fishProg.u.uTime, time);
+      gl.uniform1f(fishProg.u.uShadow, 0);
+      gl.uniform2f(fishProg.u.uOffset, 0, 0);
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, field.tex);
+      gl.uniform1i(fishProg.u.uField, 1);
+      gl.activeTexture(gl.TEXTURE2);
+      gl.bindTexture(gl.TEXTURE_2D, lightT.tex);
+      gl.uniform1i(fishProg.u.uLight, 2);
+      gl.uniform1f(fishProg.u.uLightMargin, LIGHT_MARGIN);
+      {
+        const S = sky.now, fu = fishProg.u;
+        gl.uniform3f(fu.uWaterC, (S.deep[0] + S.floor[0]) * 0.52, (S.deep[1] + S.floor[1]) * 0.52, (S.deep[2] + S.floor[2]) * 0.52);
+        gl.uniform3fv(fu.uSunC, S.sunC); gl.uniform2fv(fu.uSunPos, S.sunPos);
+        gl.uniform1f(fu.uSunAmt, S.sunAmt); gl.uniform1f(fu.uNetAmt, S.net);
+        gl.uniform3fv(fu.uTint, S.tint); gl.uniform1f(fu.uExposure, S.exposure); gl.uniform1f(fu.uDesat, S.desat);
+      }
+      gl.bindVertexArray(fishVao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, fishBuf);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, fishAll, 0, fishUsed);
+      gl.bindVertexArray(turtleVao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, turtleBuf);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, turtleAll, 0, turtleUsed);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+
+      /* On the floor: walking turtles and the rock garden. */
+      drawTurtles(true);
+      gl.uniform1f(fishProg.u.uSeed, 3.7);
+      gl.uniform1f(fishProg.u.uDeep, 0.45);
+      drawLayer(gardenLayer);
+      gl.uniform1f(fishProg.u.uDeep, 0);
+
+      /* Shadows fall on the floor and the garden. */
+      if (moss.length && mossVao) {
+        gl.bindVertexArray(mossVao);
+        gl.bindBuffer(gl.ARRAY_BUFFER, mossBuf);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, mossMesh, 0, mossLen);
+      }
+      drawShadows();
+
+      /* Then, bottom to top: tall plant leaves, swimming turtles, fish, floating moss, lilies. */
+      if (plants.length && plantVao) {
+        gl.bindVertexArray(plantVao);
+        gl.bindBuffer(gl.ARRAY_BUFFER, plantBuf);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, plantMesh, 0, plantLen);
+        gl.uniform1f(fishProg.u.uSeed, 0);
+        gl.drawArrays(gl.TRIANGLES, 0, plantLen / FLOATS);
+      }
+      drawTurtles(false);
+
+      gl.bindVertexArray(fishVao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, fishBuf);
+      for (const k of koi) {
+        gl.uniform1f(fishProg.u.uSeed, k.seed);
+        gl.uniform1f(fishProg.u.uVariety, k.variety);
+        gl.uniform3fv(fishProg.u.uFin, FIN_TINT[k.variety]);
+        gl.drawArrays(gl.TRIANGLES, k.off / FLOATS, k.meshLen / FLOATS);
+      }
+
+      if (moss.length && mossVao) {
+        gl.bindVertexArray(mossVao);
+        gl.bindBuffer(gl.ARRAY_BUFFER, mossBuf);
+        gl.drawArrays(gl.TRIANGLES, 0, mossLen / FLOATS);
+      }
+      drawLayer(lilyLayer);
+      gl.disable(gl.BLEND);
+    }
+  }
+
+  function start() {
+    if (running || !gl) return;
+    running = true; lastNow = 0;
+    raf = requestAnimationFrame(frame);
+  }
+  function stop() { running = false; cancelAnimationFrame(raf); }
+
+  /* ---------- Whirlpool ---------- */
+
+  /*
+   * Keep moving the pointer round in circles and a whirlpool forms there. It builds the longer you
+   * keep spinning (about 4 s to get properly going, up to full strength), grows wider as it builds,
+   * and winds down slowly once you stop. Reversing direction has to slow it before it can turn.
+   */
+  const vortex = { x: 0, y: 0, R: 50, s: 0, dir: 1, spinTime: 0 };
+  const trail = [];
+  function trackSpin(x, y, gain) {
+    trail.push({ x, y, t: performance.now() / 1000, gain });
+    if (trail.length > 90) trail.shift();
+  }
+
+  function stepVortex(dt) {
+    const now = performance.now() / 1000;
+    while (trail.length && now - trail[0].t > 0.8) trail.shift();
+    let spinning = false, omega = 0, cx = 0, cy = 0, gain = 1;
+    if (trail.length > 6 && now - trail[trail.length - 1].t < 0.15) {
+      for (const q of trail) { cx += q.x; cy += q.y; }
+      cx /= trail.length; cy /= trail.length;
+      let sweep = 0, rad = 0;
+      for (let i = 1; i < trail.length; i++) {
+        const a0 = Math.atan2(trail[i - 1].y - cy, trail[i - 1].x - cx), a1 = Math.atan2(trail[i].y - cy, trail[i].x - cx);
+        sweep += angDiff(a1, a0);
+        rad += Math.hypot(trail[i].x - cx, trail[i].y - cy);
+      }
+      rad /= trail.length - 1;
+      const span = trail[trail.length - 1].t - trail[0].t;
+      omega = span > 0.25 ? sweep / span : 0;
+      gain = trail[trail.length - 1].gain;
+      spinning = Math.abs(omega) > 3 && rad > 15 && rad < 240;
+    }
+    if (spinning) {
+      const dir = Math.sign(omega);
+      if (dir !== vortex.dir && vortex.s > 0.05) {
+        vortex.s *= Math.exp(-dt * 2.5); vortex.spinTime *= Math.exp(-dt * 2.5);
+      } else {
+        vortex.dir = dir;
+        vortex.spinTime += dt * gain;
+      }
+      if (vortex.s < 0.03) { vortex.x = cx; vortex.y = cy; }
+      else { const k = Math.min(1, dt * 1.5); vortex.x += (cx - vortex.x) * k; vortex.y += (cy - vortex.y) * k; }
+      const target = 1 - Math.exp(-vortex.spinTime / 4);
+      vortex.s += (target - vortex.s) * Math.min(1, dt * 1.5);
+    } else {
+      vortex.spinTime *= Math.exp(-dt / 2.5);
+      vortex.s *= Math.exp(-dt / 3.5);
+      if (vortex.s < 0.005) vortex.s = 0;
+    }
+    vortex.R = 50 + 130 * vortex.s;
+    /* the water is drawn down at the centre */
+    if (vortex.s > 0.03 && sim && drops.length < 60) drops.push(vortex.x + SIM_MARGIN, vortex.y + SIM_MARGIN, vortex.R * 0.35, -0.012 * vortex.s);
+  }
+
+  /* How the whirlpool moves things at (x, y): mostly round and round, a little inward. Units per second. */
+  function vortexFlow(x, y) {
+    if (vortex.s < 0.02) return null;
+    const dx = x - vortex.x, dy = y - vortex.y, d = Math.hypot(dx, dy) || 1;
+    const f = vortex.s * Math.exp(-d / vortex.R), t = vortex.dir;
+    return [(-dy / d) * t * 70 * f - (dx / d) * 14 * f, (dx / d) * t * 70 * f - (dy / d) * 14 * f, f];
+  }
+
+  /* ---------- Sky: time of day and rain ---------- */
+
+  /*
+   * Each time of day is a set of lighting values. "Now" follows the visitor's own clock, blending
+   * between them through the day (dawn around 6, day 7:30-16:00, golden hour 17:30, dusk 18:40,
+   * night from about 19:40). Picking a time or rain level crossfades to it over about 3 seconds.
+   * Rain brings clouds (flatter, greyer light, almost no light net or shadows) and drops that land
+   * on the water as small rings. Fish don't treat raindrops as a threat.
+   */
+  const SKY = {
+    dawn:   { deep: [0.17, 0.32, 0.42],   floor: [0.27, 0.46, 0.55],   light: [0.86, 0.86, 0.90], sunC: [1.0, 0.70, 0.66],
+              sunPos: [0.02, 0.62], sunAmt: 0.11,  net: 0.55, glint: 0.6,  shimmer: 0.8, moon: 0,    tint: [1.0, 0.93, 0.95],
+              exposure: 0.88, desat: 0.10, shadow: 0.75, shadowLen: 1.9 },
+    day:    { deep: [0.211, 0.411, 0.477], floor: [0.311, 0.577, 0.611], light: [0.76, 0.96, 0.94], sunC: [1.0, 0.88, 0.66],
+              sunPos: [0.26, 0.19], sunAmt: 0.075, net: 1.0,  glint: 1.0,  shimmer: 1.0, moon: 0,    tint: [1, 1, 1],
+              exposure: 1.0,  desat: 0.0,  shadow: 1.0,  shadowLen: 1.0 },
+    golden: { deep: [0.20, 0.35, 0.38],   floor: [0.33, 0.50, 0.48],   light: [0.98, 0.90, 0.70], sunC: [1.0, 0.68, 0.36],
+              sunPos: [0.04, 0.22], sunAmt: 0.15,  net: 0.85, glint: 1.4,  shimmer: 1.2, moon: 0,    tint: [1.06, 0.96, 0.84],
+              exposure: 0.97, desat: 0.05, shadow: 1.0,  shadowLen: 2.0 },
+    dusk:   { deep: [0.10, 0.16, 0.28],   floor: [0.16, 0.25, 0.38],   light: [0.62, 0.62, 0.82], sunC: [0.95, 0.52, 0.56],
+              sunPos: [-0.05, 0.10], sunAmt: 0.06, net: 0.30, glint: 0.25, shimmer: 0.6, moon: 0.15, tint: [0.86, 0.80, 0.98],
+              exposure: 0.70, desat: 0.30, shadow: 0.35, shadowLen: 2.2 },
+    night:  { deep: [0.025, 0.055, 0.11], floor: [0.045, 0.10, 0.17],  light: [0.42, 0.56, 0.74], sunC: [0.72, 0.82, 1.0],
+              sunPos: [0.62, 0.36], sunAmt: 0.05,  net: 0.24, glint: 0.55, shimmer: 0.9, moon: 1.0,  tint: [0.62, 0.74, 1.0],
+              exposure: 0.42, desat: 0.55, shadow: 0.35, shadowLen: 0.9 }
+  };
+  const SKY_NAMES = { dawn: 'Dawn', day: 'Day', golden: 'Golden hour', dusk: 'Dusk', night: 'Night' };
+  /* the day as keyframes: [hour, preset] */
+  const DAY_KEYS = [[0, 'night'], [5.0, 'night'], [6.0, 'dawn'], [7.5, 'day'], [16.0, 'day'], [17.5, 'golden'], [18.7, 'dusk'], [19.7, 'night'], [24, 'night']];
+  const RAIN = [
+    { name: '',             overcast: 0,    rate: 0 },
+    { name: 'Light rain',   overcast: 0.6,  rate: 14 },
+    { name: 'Heavy rain',   overcast: 0.9,  rate: 75 }
+  ];
+
+  const lerp = (a, b, k) => a + (b - a) * k;
+  function mixSky(A, B, k) {
+    const o = {};
+    for (const key in A) o[key] = Array.isArray(A[key]) ? A[key].map((v, i) => lerp(v, B[key][i], k)) : lerp(A[key], B[key], k);
+    return o;
+  }
+  const copySky = S => mixSky(S, S, 0);
+
+  /* What the visitor's clock says right now, blended between neighbouring presets. */
+  function clockSky() {
+    const d = new Date(), h = d.getHours() + d.getMinutes() / 60;
+    for (let i = 0; i < DAY_KEYS.length - 1; i++) {
+      const [h0, a] = DAY_KEYS[i], [h1, b] = DAY_KEYS[i + 1];
+      if (h >= h0 && h < h1) {
+        const k = (h - h0) / (h1 - h0);
+        return { sky: mixSky(SKY[a], SKY[b], k), name: SKY_NAMES[k < 0.5 ? a : b] };
+      }
+    }
+    return { sky: copySky(SKY.night), name: SKY_NAMES.night };
+  }
+
+  const sky = { mode: 'auto', rain: 0, base: null, target: null, overcast: 0, now: null, name: '', clockAt: 0, dropAcc: 0 };
+
+  function skyTarget() {
+    if (sky.mode === 'auto') { const c = clockSky(); sky.name = 'Now · ' + c.name; return c.sky; }
+    sky.name = SKY_NAMES[sky.mode];
+    return copySky(SKY[sky.mode]);
+  }
+
+  /* Weather on top of the time of day. */
+  function applyRain(B, oc) {
+    const S = copySky(B);
+    S.net *= 1 - 0.85 * oc; S.glint *= 1 - oc; S.sunAmt *= 1 - 0.8 * oc; S.moon *= 1 - 0.75 * oc;
+    S.shadow *= 1 - 0.85 * oc; S.exposure *= 1 - 0.18 * oc; S.desat = Math.min(1, S.desat + 0.3 * oc);
+    S.overcast = oc;
+    return S;
+  }
+
+  function stepSky(dt) {
+    const t = performance.now();
+    if (sky.mode === 'auto' && t > sky.clockAt) { sky.target = skyTarget(); sky.clockAt = t + 30000; updateSkyLabel(); }
+    const k = 1 - Math.exp(-dt / 0.9), kr = 1 - Math.exp(-dt / 1.4);
+    for (const key in sky.base) {
+      const v = sky.base[key], g = sky.target[key];
+      if (Array.isArray(v)) for (let i = 0; i < v.length; i++) v[i] = lerp(v[i], g[i], k);
+      else sky.base[key] = lerp(v, g, k);
+    }
+    sky.overcast = lerp(sky.overcast, RAIN[sky.rain].overcast, kr);
+    sky.now = applyRain(sky.base, sky.overcast);
+    /* shadows fall away from wherever the sun or moon is */
+    const dx = (0.5 - sky.now.sunPos[0]) * worldW, dy = (0.5 - sky.now.sunPos[1]) * worldH, dl = Math.hypot(dx, dy) || 1;
+    SUN_DIR[0] = dx / dl; SUN_DIR[1] = dy / dl;
+    rainDrops(dt);
+  }
+
+  /* Raindrops: small dents straight into the water. Not "disturbances", so the fish don't panic. */
+  function rainDrops(dt) {
+    const R = RAIN[sky.rain];
+    if (!R.rate || !sim) return;
+    sky.dropAcc += R.rate * (worldW * worldH) / (1000 * 625) * dt;
+    const r = Math.max(5.5, tier.cell * 1.4);
+    while (sky.dropAcc >= 1) {
+      sky.dropAcc -= 1;
+      if (drops.length > 60) continue;
+      const x = Math.random() * worldW, y = Math.random() * worldH;
+      const heavy = sky.rain === 2;
+      drops.push(x + SIM_MARGIN, y + SIM_MARGIN, r * (0.8 + Math.random() * 0.5), -((heavy ? 0.2 : 0.15) + Math.random() * (heavy ? 0.22 : 0.12)));
+      if (Math.random() < 0.08) kickMoss(x, y, 0.06);
+    }
+  }
+
+  /* ---------- Sky menu ---------- */
+
+  const skyEl = document.getElementById('sky'), skyPill = document.getElementById('skyPill'), skyLabel = document.getElementById('skyLabel');
+  function updateSkyLabel() {
+    if (!skyLabel) return;
+    const rain = RAIN[sky.rain].name;
+    skyLabel.textContent = sky.name + (rain ? ' · ' + rain : '');
+    const c = (sky.target || SKY.day).sunC.map(v => Math.round(Math.min(1, v) * 255));
+    skyEl.style.setProperty('--sky-dot', `rgb(${c[0]}, ${c[1]}, ${c[2]})`);
+  }
+  function setSkyOpen(open) {
+    if (!skyEl) return;
+    skyEl.classList.toggle('open', open);
+    skyPill.setAttribute('aria-expanded', String(open));
+  }
+  function initSkyMenu() {
+    if (!skyEl || !skyPill) return;
+    skyPill.addEventListener('click', e => { e.stopPropagation(); setSkyOpen(!skyEl.classList.contains('open')); });
+    skyEl.addEventListener('pointerdown', e => e.stopPropagation());
+    skyEl.querySelectorAll('[data-time]').forEach(b => b.addEventListener('click', () => {
+      sky.mode = b.dataset.time;
+      skyEl.querySelectorAll('[data-time]').forEach(o => o.setAttribute('aria-pressed', String(o === b)));
+      sky.target = skyTarget(); sky.clockAt = performance.now() + 30000; updateSkyLabel();
+    }));
+    skyEl.querySelectorAll('[data-rain]').forEach(b => b.addEventListener('click', () => {
+      sky.rain = Number(b.dataset.rain) || 0;
+      skyEl.querySelectorAll('[data-rain]').forEach(o => o.setAttribute('aria-pressed', String(o === b)));
+      updateSkyLabel();
+    }));
+    document.addEventListener('pointerdown', e => { if (!skyEl.contains(e.target)) setSkyOpen(false); });
+    document.addEventListener('keydown', e => { if (e.key === 'Escape' && skyEl.classList.contains('open')) { setSkyOpen(false); skyPill.focus(); } });
+  }
+
+  /* Start straight on the current sky, no fade on load. */
+  sky.target = skyTarget();
+  sky.base = copySky(sky.target);
+  sky.now = applyRain(sky.base, 0);
+  initSkyMenu();
+  updateSkyLabel();
+
+  /* ---------- Touch ---------- */
+
+  /* One tap = one ripple. Each new tap adds its own; they overlap naturally. */
+  function splash(x, y) {
+    addDrop(x, y, 11, -0.4, true);
+  }
+
+  /* Dragging only starts leaving a wake once the pointer has clearly moved, so the small
+     wobble of a finger or trackpad during a tap doesn't add extra rings. */
+  const DRAG_START = 14;
+  let dragging = false, waking = false, downX = 0, downY = 0, lastX = 0, lastY = 0;
+  function toWorld(e) {
+    const r = canvas.getBoundingClientRect();
+    return [(e.clientX - r.left) / unitPx, (e.clientY - r.top) / unitPx];
+  }
+  canvas.addEventListener('pointerdown', e => {
+    if (!gl) return;
+    dragging = true;
+    try { canvas.setPointerCapture(e.pointerId); } catch (_) { /* capture is optional */ }
+    const [x, y] = toWorld(e);
+    downX = lastX = x; downY = lastY = y;
+    waking = false;
+    splash(x, y);
+  });
+  /* Lays a line of small dents from one point to the next; the water turns them into a V-shaped wake. */
+  function wake(x0, y0, x1, y1, gain) {
+    const dist = Math.hypot(x1 - x0, y1 - y0);
+    const n = Math.min(8, Math.ceil(dist / 6));
+    for (let i = 1; i <= n; i++) {
+      const k = i / n;
+      addDrop(x0 + (x1 - x0) * k, y0 + (y1 - y0) * k, 10, -0.3 * gain * (dist / n) / 6);
+    }
+  }
+
+  /* A mouse moving over the water without pressing leaves a lighter wake. */
+  const HOVER_GAIN = 0.45;
+  let hovering = false, hoverX = 0, hoverY = 0;
+
+  canvas.addEventListener('pointermove', e => {
+    if (!gl) return;
+    const [x, y] = toWorld(e);
+
+    if (dragging) {
+      if (!waking) {
+        if (Math.hypot(x - downX, y - downY) < DRAG_START) return;
+        waking = true; lastX = x; lastY = y;
+        return;
+      }
+      trackSpin(x, y, 1);
+      pointer.x = x; pointer.y = y; pointer.t = performance.now() / 1000;
+      if (Math.hypot(x - lastX, y - lastY) < 3) return;
+      wake(lastX, lastY, x, y, 1);
+      lastX = x; lastY = y;
+      return;
+    }
+
+    if (e.pointerType !== 'mouse') return;
+    if (!hovering) { hovering = true; hoverX = x; hoverY = y; return; }
+    trackSpin(x, y, 0.6);
+    pointer.x = x; pointer.y = y; pointer.t = performance.now() / 1000;
+    if (Math.hypot(x - hoverX, y - hoverY) < 3) return;
+    wake(hoverX, hoverY, x, y, HOVER_GAIN);
+    hoverX = x; hoverY = y;
+  });
+  canvas.addEventListener('pointerleave', () => { hovering = false; });
+  const endDrag = e => { dragging = false; if (e && e.pointerType === 'mouse') { const [x, y] = toWorld(e); hoverX = x; hoverY = y; hovering = true; } };
+  canvas.addEventListener('pointerup', endDrag);
+  canvas.addEventListener('pointercancel', () => { dragging = false; });
+  canvas.addEventListener('lostpointercapture', () => { dragging = false; });
+
+  /* ---------- Grain overlay (drawn once) ---------- */
+
+  try {
+    const g = document.createElement('canvas');
+    g.width = g.height = 160;
+    const gx = g.getContext('2d');
+    const img = gx.createImageData(160, 160);
+    for (let i = 0; i < img.data.length; i += 4) {
+      const v = 128 + (Math.random() - 0.5) * 120;
+      img.data[i] = img.data[i + 1] = img.data[i + 2] = v; img.data[i + 3] = 255;
+    }
+    gx.putImageData(img, 0, 0);
+    pond.style.setProperty('--grain', `url(${g.toDataURL('image/png')})`);
+  } catch (_) { /* grain is decoration only */ }
+
+  /* ---------- Lifecycle ---------- */
+
+  canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); stop(); gl = null; water = null; sim = null; field = null; lightT = null; });
+  canvas.addEventListener('webglcontextrestored', () => { if (init() && onScreen) start(); });
+
+  if (init()) {
+    new ResizeObserver(() => resize()).observe(pond);
+    /* Stop drawing when the pond is scrolled out of view or the tab is hidden. */
+    if ('IntersectionObserver' in window) {
+      new IntersectionObserver(entries => {
+        onScreen = entries[0].isIntersecting;
+        if (onScreen && !document.hidden) start(); else stop();
+      }).observe(pond);
+    }
+    document.addEventListener('visibilitychange', () => { if (document.hidden) stop(); else if (onScreen) start(); });
+    start();
+  }
+})();
+</script>
+</body>
+</html>
