@@ -2502,7 +2502,6 @@ void main() {
       const heavy = sky.rain === 2;
       drops.push(x + SIM_MARGIN, y + SIM_MARGIN, r * (0.8 + Math.random() * 0.5), -((heavy ? 0.2 : 0.15) + Math.random() * (heavy ? 0.22 : 0.12)));
       if (Math.random() < 0.08) kickMoss(x, y, 0.06);
-      if (Math.random() < (heavy ? 0.25 : 0.5)) sound.rainDrop(x / worldW, heavy);
     }
   }
 
@@ -2550,11 +2549,147 @@ void main() {
 
   /* One tap = one ripple. Each new tap adds its own; they overlap naturally. */
   /* ---------- Sound ---------- */
+  /* Sample-level synthesis for the sounds that need real texture: splashes, rain, moving water.
+     Built from three ingredients: tiny damped sine "bubbles" whose pitch rises as they shrink,
+     short noise "ticks" for impacts, and filtered noise with jittery envelopes for turbulence. */
+  const Synth = (() => {
+    const TAU = Math.PI * 2, rnd = Math.random;
+    const coef = (fc, fs) => 2 * Math.sin(Math.PI * Math.min(fc, fs / 6.5) / fs);
+    function SVF() { this.low = 0; this.band = 0; this.high = 0; }
+    SVF.prototype.run = function (x, f, q) { this.low += f * this.band; this.high = x - this.low - q * this.band; this.band += f * this.high; };
+
+    function bubble(out, fs, at, f0, dur, amp, rise, wrap) {
+      const n = Math.ceil(dur * fs), tau = dur / 4.5, att = Math.max(2, Math.round(fs * 0.0007)), len = out.length;
+      let ph = 0;
+      for (let i = 0; i < n; i++) {
+        const t = i / fs;
+        ph += TAU * f0 * (1 + rise * t / dur) / fs;
+        let j = at + i;
+        if (j >= len) { if (!wrap) break; j %= len; }
+        out[j] += Math.sin(ph) * (i < att ? i / att : 1) * Math.exp(-t / tau) * amp;
+      }
+    }
+    function tick(out, fs, at, dur, amp, wrap) {
+      const n = Math.max(4, Math.ceil(dur * fs)), len = out.length;
+      let prev = 0;
+      for (let i = 0; i < n; i++) {
+        const w = rnd() * 2 - 1, d = w - prev; prev = w;
+        let j = at + i;
+        if (j >= len) { if (!wrap) break; j %= len; }
+        out[j] += d * Math.exp(-i / (n / 3.5)) * amp * 0.5;
+      }
+    }
+    function rms(a) { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * a[i]; return Math.sqrt(s / a.length) || 1; }
+    function peak(a) { let p = 0; for (let i = 0; i < a.length; i++) p = Math.max(p, Math.abs(a[i])); return p || 1; }
+    function scale(chs, target) {
+      let r = 0, p = 0; for (const a of chs) { r += rms(a) / chs.length; p = Math.max(p, peak(a)); }
+      const k = Math.min(target / r, 1.3 / p);                                    // loud enough, but only gently limited
+      for (const a of chs) for (let i = 0; i < a.length; i++) a[i] = Math.tanh(a[i] * k);
+    }
+    /* Makes the end of a loop run smoothly into its start: renders `extra` samples past the end and blends them over the head. */
+    function seam(a, tail) { const m = tail.length; for (let i = 0; i < m; i++) { const k = i / m; a[i] = a[i] * k + tail[i] * (1 - k); } }
+
+    /* A hand or fingertip hitting the water. s: 0..1 strength. Mono. */
+    function splash(fs, s) {
+      const out = new Float32Array(Math.ceil(fs * 0.55)), n = out.length;
+      tick(out, fs, 0, 0.004 + 0.004 * rnd(), 0.9 * s);                              // the slap
+      const spray = new SVF(), body = new SVF();
+      const sprayT = 0.028 + 0.025 * rnd(), bodyF = 380 + 260 * rnd();
+      for (let i = 0; i < n; i++) {
+        const t = i / fs, w = rnd() * 2 - 1, on = t < 0.002 ? t / 0.002 : 1;
+        spray.run(w, coef(1800 + 4200 * Math.exp(-t / 0.035), fs), 1.0);              // bright spray going duller
+        body.run(w, coef(bodyF * (1 + 0.5 * Math.min(1, t / 0.04)), fs), 0.35);       // the water closing back over
+        out[i] += (spray.band * Math.exp(-t / sprayT) * 0.42 + body.band * Math.exp(-t / 0.022) * 0.5) * on * s;
+      }
+      bubble(out, fs, Math.round(fs * 0.003), 480 + 520 * rnd(), 0.03 + 0.02 * rnd(), 0.32 * s, 0.2 + 0.25 * rnd());   // the plunk: short, a small rise
+      const nb = 3 + Math.floor(rnd() * 4);
+      for (let k = 0; k < nb; k++)                                                    // air dragged under, ringing out
+        bubble(out, fs, Math.round(fs * (0.006 + 0.07 * rnd() * rnd())), 800 + 2800 * rnd(), 0.008 + 0.025 * rnd(), (0.06 + 0.16 * rnd()) * s, 0.1 + 0.35 * rnd());
+      const nd = 5 + Math.floor(rnd() * 9);
+      for (let k = 0; k < nd; k++) {                                                  // droplets falling back
+        const at = 0.05 + 0.32 * rnd() * rnd(), fade = 1 - at * 1.8, a = (0.03 + 0.09 * rnd() * rnd()) * s * fade;
+        const j = Math.round(fs * at);
+        if (rnd() < 0.7) bubble(out, fs, j, 1800 + 4200 * rnd(), 0.004 + 0.008 * rnd(), a, 0.08 + 0.2 * rnd());
+        tick(out, fs, j, 0.0015, a * 0.8);
+      }
+      const p = peak(out);
+      for (let i = 0; i < n; i++) out[i] /= p;
+      return out;
+    }
+
+    /* A seamless stereo loop of rain on water. rate: drops per second. */
+    function rain(fs, secs, rate, big, hiss) {
+      const n = Math.floor(fs * secs), m = Math.floor(fs * 0.08), L = new Float32Array(n), R = new Float32Array(n);
+      const tl = new Float32Array(m), tr = new Float32Array(m), fl = new SVF(), fr = new SVF(), c = coef(2600, fs);
+      for (let i = 0; i < n + m; i++) {
+        fl.run(rnd() * 2 - 1, c, 1.6); fr.run(rnd() * 2 - 1, c, 1.6);
+        if (i < n) { L[i] += fl.band * hiss; R[i] += fr.band * hiss; } else { tl[i - n] = fl.band * hiss; tr[i - n] = fr.band * hiss; }
+      }
+      seam(L, tl); seam(R, tr);
+      const count = Math.round(rate * secs);
+      for (let k = 0; k < count; k++) {
+        const at = Math.floor(rnd() * n), p = rnd(), gl = Math.cos(p * Math.PI / 2), gr = Math.sin(p * Math.PI / 2);
+        const r = rnd(), a = 0.03 + 0.6 * Math.pow(rnd(), 5);                       // mostly faint, the odd loud one
+        if (r < big) {                                                              // a fat drop: lower ring and a splat
+          const f = 900 + 1600 * rnd(), d = 0.015 + 0.03 * rnd(), ri = 0.1 + 0.35 * rnd(), A = a * 1.6;
+          bubble(L, fs, at, f, d, A * gl, ri, true); bubble(R, fs, at, f, d, A * gr, ri, true);
+          tick(L, fs, at, 0.003, A * gl, true); tick(R, fs, at, 0.003, A * gr, true);
+        } else if (r < 0.78) {                                                      // the usual tiny ping
+          const f = 2300 + 4200 * rnd(), d = 0.003 + 0.007 * rnd(), ri = 0.05 + 0.2 * rnd();
+          bubble(L, fs, at, f, d, a * gl, ri, true); bubble(R, fs, at, f, d, a * gr, ri, true);
+        } else {                                                                    // a drop that only ticks
+          tick(L, fs, at, 0.001 + 0.002 * rnd(), a * 1.2 * gl, true); tick(R, fs, at, 0.001 + 0.002 * rnd(), a * 1.2 * gr, true);
+        }
+      }
+      scale([L, R], 0.14);
+      return [L, R];
+    }
+
+    /* A seamless stereo loop of water being pushed around: low turbulent churn, lots of gurgles,
+       a little surface splash only on the stronger surges, and trickles. */
+    function slosh(fs, secs) {
+      const n = Math.floor(fs * secs), m = Math.floor(fs * 0.1), chs = [];
+      for (let ch = 0; ch < 2; ch++) {
+        const a = new Float32Array(n), tail = new Float32Array(m), f1 = new SVF(), f2 = new SVF();
+        let am = 0.3, amT = 0.5, amAt = 0, fc = 500, fcT = 500, fcAt = 0, lp = 0;
+        const ka = 1 - Math.exp(-1 / (0.03 * fs)), kf = 1 - Math.exp(-1 / (0.08 * fs)), kl = 1 - Math.exp(-TAU * 1600 / fs);
+        for (let i = 0; i < n + m; i++) {
+          if (i >= amAt) { amT = Math.pow(rnd(), 1.8); amAt = i + Math.floor(fs * (0.04 + 0.12 * rnd())); }
+          if (i >= fcAt) { fcT = 220 + 700 * rnd(); fcAt = i + Math.floor(fs * (0.08 + 0.2 * rnd())); }
+          am += (amT - am) * ka; fc += (fcT - fc) * kf;
+          const w = rnd() * 2 - 1;
+          f1.run(w, coef(fc, fs), 0.45);                                           // narrow-ish: a liquid, hollow churn
+          f2.run(w, coef(2600, fs), 1.2);
+          lp += (f1.band - lp) * kl;
+          const v = lp * (0.1 + am) + f2.band * 0.06 * am * am * am;                // splash only on surges
+          if (i < n) a[i] = v; else tail[i - n] = v;
+        }
+        seam(a, tail);
+        chs.push(a);
+      }
+      const [L, R] = chs;
+      const g = Math.round(55 * secs), tr = Math.round(14 * secs);
+      for (let k = 0; k < g; k++) {                                                 // gurgles: the watery part
+        const at = Math.floor(rnd() * n), p = rnd(), A = (0.05 + 0.4 * rnd() * rnd());
+        const f = 160 + 750 * rnd(), d = 0.02 + 0.05 * rnd(), ri = 0.3 + 0.6 * rnd();
+        bubble(L, fs, at, f, d, A * Math.cos(p * 1.5708), ri, true); bubble(R, fs, at, f, d, A * Math.sin(p * 1.5708), ri, true);
+      }
+      for (let k = 0; k < tr; k++) {                                                // trickles off the surface
+        const at = Math.floor(rnd() * n), p = rnd(), A = 0.03 + 0.1 * rnd() * rnd();
+        const f = 1400 + 2400 * rnd(), d = 0.004 + 0.01 * rnd();
+        bubble(L, fs, at, f, d, A * Math.cos(p * 1.5708), 0.15, true); bubble(R, fs, at, f, d, A * Math.sin(p * 1.5708), 0.15, true);
+      }
+      scale([L, R], 0.15);
+      return [L, R];
+    }
+    return { splash, rain, slosh };
+  })();
+
 
   /*
-   * Everything is synthesized: one looping noise buffer feeds a quiet water bed, a lapping layer,
-   * a drag swish, the whirlpool's swirl and the rain hiss, each through its own filter. Drops are
-   * tiny rising sine chirps (the ring of a small air bubble) with a soft click on top.
+   * Everything is synthesized. A looping pink-noise buffer gives the water bed and lapping. Taps are
+   * rendered fresh each time (Synth.splash), so no two sound alike. Dragging and the whirlpool play a
+   * looping "slosh" recording made once at start; rain plays light and heavy rain loops made on first use.
    * Browsers only allow sound after a click or tap, so it starts with the first tap on the water,
    * unless the visitor has switched it off in the menu (remembered in this browser).
    */
@@ -2563,7 +2698,7 @@ void main() {
     let pref = 'on';
     try { if (localStorage.getItem(KEY) === 'off') pref = 'off'; } catch (_) { /* storage can be blocked */ }
     let ctx = null, master = null, noise = null, nodes = null;
-    let enabled = false, onChange = null, voices = 0, lastRainPlip = 0, lapAt = 0, stirE = 0;
+    let enabled = false, onChange = null, voices = 0, lapAt = 0, stirE = 0, rainBuilt = false;
     const AC = window.AudioContext || window.webkitAudioContext;
 
     function makeNoise(c) {
@@ -2596,19 +2731,37 @@ void main() {
       noise = makeNoise(ctx);
       const src = ctx.createBufferSource(); src.buffer = noise; src.loop = true; src.start();
       const src2 = ctx.createBufferSource(); src2.buffer = noise; src2.loop = true; src2.start(0, 2.7);
+      const sl = loopOf(Synth.slosh(ctx.sampleRate, 5));
+      const stirSrc = player(sl, 1, 0), whirlSrc = player(sl, 0.55, 2.3);
       nodes = {
         bed:   chain(src, 'lowpass', 420, 0.5, 0.11),
         lap:   chain(src2, 'bandpass', 1100, 1.1, 0.004),
-        stir:  chain(src2, 'bandpass', 800, 0.9, 0),
-        whirl: chain(src, 'lowpass', 200, 5, 0),
-        rain:  chain(src2, 'highpass', 1700, 0.6, 0)
+        stir:  chain(stirSrc, 'lowpass', 900, 0.5, 0),
+        whirl: chain(whirlSrc, 'lowpass', 300, 0.7, 0),
+        rainL: null, rainH: null
       };
+      nodes.stir.src = stirSrc; nodes.whirl.src = whirlSrc;
       const lfo = ctx.createOscillator(), lfoG = ctx.createGain();
       lfo.frequency.value = 0.06; lfoG.gain.value = 140;                 // the bed slowly breathes
       lfo.connect(lfoG); lfoG.connect(nodes.bed.f.frequency); lfo.start();
-      const shelf = ctx.createBiquadFilter(); shelf.type = 'lowpass'; shelf.frequency.value = 7500;
-      nodes.rain.g.disconnect(); nodes.rain.g.connect(shelf); shelf.connect(master);
       return true;
+    }
+    function loopOf(chs) {
+      const b = ctx.createBuffer(chs.length, chs[0].length, ctx.sampleRate);
+      chs.forEach((a, i) => b.copyToChannel ? b.copyToChannel(a, i) : b.getChannelData(i).set(a));
+      return b;
+    }
+    function player(buf, rate, offset) {
+      const s = ctx.createBufferSource(); s.buffer = buf; s.loop = true; s.playbackRate.value = rate; s.start(0, offset || 0);
+      return s;
+    }
+    /* Rain loops are made the first time rain is turned on, not at load. */
+    function buildRain() {
+      if (rainBuilt || !ctx) return;
+      rainBuilt = true;
+      const fs = ctx.sampleRate;
+      nodes.rainL = chain(player(loopOf(Synth.rain(fs, 6, 70, 0.08, 0.05)), 1, 0), 'lowpass', 9000, 0.7, 0);
+      nodes.rainH = chain(player(loopOf(Synth.rain(fs, 6, 450, 0.04, 0.12)), 1, 1.3), 'lowpass', 9000, 0.7, 0);
     }
     function setEnabled(on) {
       enabled = on;
@@ -2637,47 +2790,37 @@ void main() {
       const p = ctx.createStereoPanner(); p.pan.value = Math.max(-0.8, Math.min(0.8, x * 1.6 - 0.8)); p.connect(master);
       return p;
     }
-    /* One drop: amp 0..1, pitch base in Hz, x across the pond 0..1 */
-    function drop(x, amp, f0, len) {
-      if (!enabled || !ctx || ctx.state !== 'running' || voices > 14) return;
-      const t = ctx.currentTime + 0.005, out = pan(x);
-      const o = ctx.createOscillator(), g = ctx.createGain();
-      o.type = 'sine';
-      o.frequency.setValueAtTime(f0, t);
-      o.frequency.exponentialRampToValueAtTime(f0 * (1.9 + Math.random() * 0.8), t + len * 0.45);
-      g.gain.setValueAtTime(0.0001, t);
-      g.gain.exponentialRampToValueAtTime(amp, t + 0.004);
-      g.gain.exponentialRampToValueAtTime(0.0001, t + len);
-      o.connect(g); g.connect(out);
-      const n = ctx.createBufferSource(), nf = ctx.createBiquadFilter(), ng = ctx.createGain();
-      n.buffer = noise; nf.type = 'bandpass'; nf.frequency.value = 2600 + Math.random() * 1800; nf.Q.value = 0.8;
-      ng.gain.setValueAtTime(amp * 0.5, t); ng.gain.exponentialRampToValueAtTime(0.0001, t + 0.03);
-      n.connect(nf); nf.connect(ng); ng.connect(out);
-      voices++;
-      o.start(t); o.stop(t + len + 0.02);
-      n.start(t, Math.random() * 5, 0.05);
-      o.onended = () => { voices--; try { out !== master && out.disconnect(); } catch (_) {} };
-    }
+    /* A tap: a splash rendered on the spot, panned to where it landed. */
     function tap(x, strength) {
-      const a = 0.16 + 0.12 * Math.min(1, strength);
-      drop(x, a, 420 + Math.random() * 300, 0.13 + Math.random() * 0.05);
-      if (Math.random() < 0.4) setTimeout(() => drop(x + (Math.random() - 0.5) * 0.04, a * 0.4, 800 + Math.random() * 500, 0.08), 40 + Math.random() * 70);
-    }
-    function rainDrop(x, heavy) {
-      if (!ctx || performance.now() - lastRainPlip < (heavy ? 30 : 70)) return;
-      lastRainPlip = performance.now();
-      drop(x, (heavy ? 0.035 : 0.05) * (0.5 + Math.random()), 900 + Math.random() * 1300, 0.05 + Math.random() * 0.04);
+      if (!enabled || !ctx || ctx.state !== 'running' || voices > 6) return;
+      const data = Synth.splash(ctx.sampleRate, Math.min(1, strength) * (0.85 + 0.15 * Math.random()));
+      const b = ctx.createBuffer(1, data.length, ctx.sampleRate);
+      b.getChannelData(0).set(data);
+      const src = ctx.createBufferSource(), g = ctx.createGain(), out = pan(x);
+      src.buffer = b; src.playbackRate.value = 0.94 + 0.12 * Math.random();
+      g.gain.value = 0.34;
+      src.connect(g); g.connect(out);
+      voices++;
+      src.onended = () => { voices--; try { out !== master && out.disconnect(); } catch (_) {} };
+      src.start();
     }
     function stir(amount) { stirE = Math.min(1.5, stirE + amount); }
     function step(dt, vortexS, rainLevel, night) {
       if (!ctx || !enabled || ctx.state !== 'running') { stirE = 0; return; }
       const t = ctx.currentTime;
       stirE *= Math.exp(-dt * 5);
-      nodes.stir.g.gain.setTargetAtTime(Math.min(0.16, stirE * 0.16), t, 0.06);
-      nodes.stir.f.frequency.setTargetAtTime(600 + 900 * Math.min(1, stirE), t, 0.1);
-      nodes.whirl.g.gain.setTargetAtTime(0.2 * vortexS, t, 0.2);
-      nodes.whirl.f.frequency.setTargetAtTime(160 + 520 * vortexS + 60 * Math.sin(t * 5.5), t, 0.05);
-      nodes.rain.g.gain.setTargetAtTime([0, 0.05, 0.13][rainLevel] || 0, t, 1.2);
+      const e = Math.min(1, stirE);
+      nodes.stir.g.gain.setTargetAtTime(0.75 * Math.pow(e, 0.8), t, e > 0.05 ? 0.05 : 0.18);
+      nodes.stir.f.frequency.setTargetAtTime(700 + 4500 * e, t, 0.08);
+      nodes.stir.src.playbackRate.setTargetAtTime(0.85 + 0.35 * e, t, 0.1);
+      nodes.whirl.g.gain.setTargetAtTime(0.65 * vortexS, t, 0.25);
+      nodes.whirl.f.frequency.setTargetAtTime(260 + 900 * vortexS, t, 0.2);
+      nodes.whirl.src.playbackRate.setTargetAtTime(0.5 + 0.3 * vortexS, t, 0.3);
+      if (rainLevel) buildRain();
+      if (nodes.rainL) {
+        nodes.rainL.g.gain.setTargetAtTime(rainLevel === 1 ? 0.55 : rainLevel === 2 ? 0.18 : 0, t, 1.2);
+        nodes.rainH.g.gain.setTargetAtTime(rainLevel === 2 ? 0.7 : 0, t, 1.2);
+      }
       nodes.bed.g.gain.setTargetAtTime(0.11 * (1 - 0.25 * night), t, 1.5);
       if (t > lapAt) {                                                   // a small wave laps somewhere
         const peak = (0.018 + Math.random() * 0.03) * (1 - 0.4 * night);
@@ -2691,7 +2834,7 @@ void main() {
     function resume() { if (ctx && enabled) ctx.resume().catch(() => {}); }
     /* The button: if sound isn't playing, a press starts it (and remembers on); if it is, a press stops it. */
     function toggle() { setPref(enabled ? 'off' : 'on'); }
-    return { unlock, toggle, tap, rainDrop, stir, step, suspend, resume, set onChange(f) { onChange = f; } };
+    return { unlock, toggle, tap, stir, step, suspend, resume, set onChange(f) { onChange = f; } };
   })();
 
   function initSoundButton() {
@@ -2735,7 +2878,7 @@ void main() {
       const k = i / n;
       addDrop(x0 + (x1 - x0) * k, y0 + (y1 - y0) * k, 10, -0.3 * gain * (dist / n) / 6);
     }
-    sound.stir(dist * gain * 0.012);
+    sound.stir(dist * gain * gain * 0.012);   // hovering stirs much less than dragging
   }
 
   /* A mouse moving over the water without pressing leaves a lighter wake. */
