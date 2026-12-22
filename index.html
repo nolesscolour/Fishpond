@@ -2682,7 +2682,53 @@ void main() {
       scale([L, R], 0.15);
       return [L, R];
     }
-    return { splash, rain, slosh };
+    function lowpass(out, fs, fc) { const k = 1 - Math.exp(-TAU * fc / fs); let a = 0, b = 0; for (let i = 0; i < out.length; i++) { a += (out[i] - a) * k; b += (a - b) * k; out[i] = b; } }
+    function noiseHit(out, fs, at, fc, q, tau, amp) {
+      const f = new SVF(), n = Math.min(out.length - at, Math.ceil(tau * 7 * fs));
+      for (let i = 0; i < n; i++) { f.run(rnd() * 2 - 1, coef(fc, fs), q); out[at + i] += f.band * Math.exp(-i / (tau * fs)) * amp; }
+    }
+    function thump(out, fs, at, f0, tau, amp) {
+      let ph = 0; const n = Math.min(out.length - at, Math.ceil(tau * 7 * fs));
+      for (let i = 0; i < n; i++) { const t = i / fs; ph += TAU * f0 * (1 - 0.25 * Math.min(1, t / (tau * 3))) / fs; out[at + i] += Math.sin(ph) * Math.exp(-t / tau) * Math.min(1, i / 24) * amp; }
+    }
+    function norm(out) { const p = peak(out); for (let i = 0; i < out.length; i++) out[i] /= p; return out; }
+
+    /* Four takes on a tap, to choose between by ear (?tap=1..4, or keys 1-4 on that page). */
+    const taps = {
+      /* 1 plop: something small going in. Low body, a soft rounded bubble, almost no spray. */
+      1(fs, s) {
+        const out = new Float32Array(Math.ceil(fs * 0.4));
+        thump(out, fs, 0, 95 + 40 * rnd(), 0.012, 0.5 * s);
+        noiseHit(out, fs, 0, 650 + 300 * rnd(), 0.7, 0.01, 0.45 * s);
+        bubble(out, fs, Math.round(fs * 0.004), 320 + 280 * rnd(), 0.07 + 0.03 * rnd(), 0.55 * s, 0.25 + 0.2 * rnd());
+        for (let k = 0, nb = 1 + Math.floor(rnd() * 2); k < nb; k++)
+          bubble(out, fs, Math.round(fs * (0.012 + 0.03 * rnd())), 900 + 900 * rnd(), 0.02, 0.14 * s, 0.2);
+        lowpass(out, fs, 3500);
+        return norm(out);
+      },
+      /* 2 plink: a single drop falling in. Brighter ring, a few droplets after. */
+      2(fs, s) {
+        const out = new Float32Array(Math.ceil(fs * 0.4));
+        noiseHit(out, fs, 0, 1800, 0.8, 0.003, 0.35 * s);
+        bubble(out, fs, Math.round(fs * 0.003), 700 + 700 * rnd(), 0.045 + 0.02 * rnd(), 0.7 * s, 0.5 + 0.3 * rnd());
+        for (let k = 0, nd = 2 + Math.floor(rnd() * 3); k < nd; k++)
+          bubble(out, fs, Math.round(fs * (0.06 + 0.2 * rnd())), 1500 + 1500 * rnd(), 0.008 + 0.008 * rnd(), (0.04 + 0.06 * rnd()) * s, 0.2);
+        lowpass(out, fs, 6000);
+        return norm(out);
+      },
+      /* 3 soft splash: the last version, darker and with the plunk forward. */
+      3(fs, s) { const out = splash(fs, s); lowpass(out, fs, 3200); return norm(out); },
+      /* 4 tup: a fingertip touching the surface. Very short and muffled. */
+      4(fs, s) {
+        const out = new Float32Array(Math.ceil(fs * 0.25));
+        noiseHit(out, fs, 0, 380 + 200 * rnd(), 0.5, 0.006, 0.7 * s);
+        thump(out, fs, 0, 140 + 40 * rnd(), 0.008, 0.3 * s);
+        bubble(out, fs, Math.round(fs * 0.005), 480 + 320 * rnd(), 0.035, 0.32 * s, 0.2);
+        lowpass(out, fs, 2400);
+        return norm(out);
+      }
+    };
+    return { splash, rain, slosh, taps };
   })();
 
 
@@ -2699,6 +2745,14 @@ void main() {
     try { if (localStorage.getItem(KEY) === 'off') pref = 'off'; } catch (_) { /* storage can be blocked */ }
     let ctx = null, master = null, noise = null, nodes = null;
     let enabled = false, onChange = null, voices = 0, lapAt = 0, stirE = 0, rainBuilt = false;
+    const tapPick = /[?&]tap=([1-4])/.exec(location.search);
+    let tapVariant = tapPick ? Number(tapPick[1]) : 1;
+    if (tapPick) {                                                       // comparing taps: 1-4 switch, a badge shows which
+      const badge = Object.assign(document.createElement('div'), { id: 'tapBadge', textContent: 'tap ' + tapVariant + ' · keys 1–4' });
+      badge.style.cssText = 'position:fixed;left:12px;top:12px;z-index:9;font:11px/1 ui-monospace,monospace;color:#fff;background:rgba(0,0,0,.45);padding:6px 9px;border-radius:999px;pointer-events:none';
+      document.body.appendChild(badge);
+      document.addEventListener('keydown', e => { if (/^[1-4]$/.test(e.key)) { tapVariant = Number(e.key); badge.textContent = 'tap ' + tapVariant + ' · keys 1–4'; } });
+    }
     const AC = window.AudioContext || window.webkitAudioContext;
 
     function makeNoise(c) {
@@ -2793,12 +2847,12 @@ void main() {
     /* A tap: a splash rendered on the spot, panned to where it landed. */
     function tap(x, strength) {
       if (!enabled || !ctx || ctx.state !== 'running' || voices > 6) return;
-      const data = Synth.splash(ctx.sampleRate, Math.min(1, strength) * (0.85 + 0.15 * Math.random()));
+      const data = Synth.taps[tapVariant](ctx.sampleRate, Math.min(1, strength) * (0.85 + 0.15 * Math.random()));
       const b = ctx.createBuffer(1, data.length, ctx.sampleRate);
       b.getChannelData(0).set(data);
       const src = ctx.createBufferSource(), g = ctx.createGain(), out = pan(x);
       src.buffer = b; src.playbackRate.value = 0.94 + 0.12 * Math.random();
-      g.gain.value = 0.34;
+      g.gain.value = 0.3;
       src.connect(g); g.connect(out);
       voices++;
       src.onended = () => { voices--; try { out !== master && out.disconnect(); } catch (_) {} };
